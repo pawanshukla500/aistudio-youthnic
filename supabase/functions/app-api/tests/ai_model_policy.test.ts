@@ -44,6 +44,13 @@ import {
   visionChainFailureMessage,
   visionRouteLabel,
 } from "../lib/aiModelPolicy.ts";
+import {
+  aiModelDisplayLabel,
+  aiModelHelpText,
+  MUSE_EMBER_MODEL,
+  MUSE_EMBER_VISION_ROUTE,
+  withSafetyVisionFallbacks,
+} from "../lib/aiModelPolicy.ts";
 import { parseJsonResponse } from "../lib/profiles.ts";
 
 // The organization's saved Administration policy for product truth.
@@ -450,7 +457,7 @@ Deno.test("Gemini 3.8 Flash and Gemini 3.1 Pro are approved for visual analysis 
   );
   assertEquals(
     allowedModelsForPurpose("meta", "product_truth"),
-    ["muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.3-contributor", "muse-spark-1.2-contributor"],
+    ["muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.3-contributor", "muse-spark-1.2-contributor", "muse-ember-1.0"],
   );
   assertEquals(
     allowedModelsForPurpose("openai", "product_truth"),
@@ -1526,4 +1533,120 @@ Deno.test("the primary window caps only a first hop that has a fallback", () => 
   const lateStart = { purpose: "product_truth", remainingRouteCount: 2, elapsedMs: 0, gatewayBudgetMs: 200_000, prepElapsedMs: 400_000 };
   assertEquals(remainingVisionTimeoutMs({ ...lateStart, primaryWindowMs: PRODUCT_TRUTH_PRIMARY_WINDOW_MS }), 200_000 - VISION_GATEWAY_RESERVE_MS - PRODUCT_TRUTH_FALLBACK_RESERVE_MS);
   assertEquals(remainingVisionTimeoutMs(lateStart), 200_000 - VISION_GATEWAY_RESERVE_MS);
+});
+
+Deno.test("Muse Ember 1.0 can be chosen for analysis and QA with Meta's reasoning levels, never none", () => {
+  for (const purpose of ["product_truth", "qa", "qa_escalation"] as const) {
+    assert(allowedModelsForPurpose("meta", purpose).includes(MUSE_EMBER_MODEL), purpose);
+  }
+  assertEquals(allowedModelsForPurpose("meta", "image_generation").includes(MUSE_EMBER_MODEL), false);
+  // Meta's reasoning docs (Nov 2026): "minimal" to "max" on muse-ember-1.0; "none" answers HTTP 400.
+  assertEquals(
+    allowedThinkingLevels({ provider: "meta", model: MUSE_EMBER_MODEL }, "product_truth"),
+    ["minimal", "low", "medium", "high", "xhigh", "max"],
+  );
+  assertEquals(validateAiModelRoute({ provider: "meta", model: MUSE_EMBER_MODEL, thinkingLevel: "none" }, "product_truth").valid, false);
+  assertEquals(allowedThinkingLevels({ provider: "meta", model: "muse-spark-1.3-contributor" }, "product_truth").includes("max"), false);
+  assertEquals(defaultThinkingLevel({ provider: "meta", model: MUSE_EMBER_MODEL }, "product_truth"), "medium");
+  assertEquals(defaultThinkingLevel({ provider: "meta", model: MUSE_EMBER_MODEL }, "qa"), "low");
+  // Analysis keeps medium (Ember's own default would be "max", which the request always overrides).
+  assertEquals(clampProductTruthThinking(MUSE_EMBER_VISION_ROUTE), "medium");
+  assertEquals(assertAllowedAiModelRoute(MUSE_EMBER_VISION_ROUTE, "product_truth", { strictJson: true }), MUSE_EMBER_VISION_ROUTE);
+  assertEquals(aiModelDisplayLabel(MUSE_EMBER_MODEL), "Muse Ember 1.0 · efficient, Standard");
+  assert(aiModelHelpText(MUSE_EMBER_MODEL).includes("does not train on your data"));
+});
+
+const ALL_KEYS = { meta: true, zai: true, openai: true, gemini: true };
+const SAVED_SPARK = { provider: "meta", model: "muse-spark-1.3-contributor", thinkingLevel: "medium" } as const;
+const SAVED_TERRA = { provider: "openai", model: "gpt-6.1-terra", thinkingLevel: "medium" } as const;
+const routeIds = (routes: { provider: string; model: string; thinkingLevel: string }[]) =>
+  routes.map((route) => `${route.provider}:${route.model}:${route.thinkingLevel}`);
+
+Deno.test("analysis order: Muse Ember first by default, Muse Spark next, then the saved fallback, GLM, Luna and Gemini", () => {
+  // The new default (and a new store's saved policy): Muse Ember, fallback GPT 6.1 Terra.
+  const emberDefault = withSafetyVisionFallbacks({ purpose: "product_truth", primary: MUSE_EMBER_VISION_ROUTE, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: ALL_KEYS });
+  assertEquals(routeIds(productTruthRouteChain(MUSE_EMBER_VISION_ROUTE, emberDefault)), [
+    "meta:muse-ember-1.0:medium",
+    "meta:muse-spark-1.3-contributor:medium",
+    "openai:gpt-6.1-terra:medium",
+    "zai:glm-5.3-flash:medium",
+    "openai:gpt-5.6-luna:low",
+    "gemini:gemini-3.8-flash:low",
+  ]);
+  // Muse Spark saved as the fallback is used where it was saved, not added a second time.
+  const sparkSaved = { provider: "meta", model: "muse-spark-1.2-contributor", thinkingLevel: "medium" } as const;
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: MUSE_EMBER_VISION_ROUTE, fallbacks: [sparkSaved], fallbackEnabled: true, configured: { ...ALL_KEYS, gemini: false } })),
+    ["meta:muse-spark-1.2-contributor:medium", "zai:glm-5.3-flash:medium", "openai:gpt-6.1-terra:medium", "openai:gpt-5.6-luna:low"],
+  );
+
+  // VB Export's saved policy since 21 Nov 2026 (kept until it is changed): Muse Spark 1.3 Contributor, fallback GPT 6.1 Terra.
+  const saved = withSafetyVisionFallbacks({ purpose: "product_truth", primary: SAVED_SPARK, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: ALL_KEYS });
+  assertEquals(routeIds(saved), [
+    "meta:muse-ember-1.0:medium",
+    "openai:gpt-6.1-terra:medium",
+    "zai:glm-5.3-flash:medium",
+    "openai:gpt-5.6-luna:low",
+    "gemini:gemini-3.8-flash:low",
+  ]);
+  // GLM no longer runs ahead of the saved fallback (3-5 minutes per analysis).
+  assert(saved.findIndex((route) => route.provider === "zai") > saved.findIndex((route) => route.model === "gpt-6.1-terra"));
+
+  // Without a Z.ai key GLM drops out; without a Meta key Ember does too (a hop that can only fail).
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: SAVED_SPARK, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: { ...ALL_KEYS, zai: false, gemini: false } })),
+    ["meta:muse-ember-1.0:medium", "openai:gpt-6.1-terra:medium", "openai:gpt-5.6-luna:low"],
+  );
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: SAVED_SPARK, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: { ...ALL_KEYS, meta: false, gemini: false } })),
+    ["openai:gpt-6.1-terra:medium", "zai:glm-5.3-flash:medium", "openai:gpt-5.6-luna:low"],
+  );
+
+  // Ember saved by the administrator is used where it was saved and never added twice.
+  const emberSaved = { ...MUSE_EMBER_VISION_ROUTE };
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: SAVED_SPARK, fallbacks: [emberSaved], fallbackEnabled: true, configured: { ...ALL_KEYS, gemini: false } })),
+    ["meta:muse-ember-1.0:medium", "zai:glm-5.3-flash:medium", "openai:gpt-6.1-terra:medium", "openai:gpt-5.6-luna:low"],
+  );
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: emberSaved, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: { ...ALL_KEYS, gemini: false } })),
+    ["meta:muse-spark-1.3-contributor:medium", "openai:gpt-6.1-terra:medium", "zai:glm-5.3-flash:medium", "openai:gpt-5.6-luna:low"],
+  );
+  // A non-Meta primary gets neither Meta nor GLM inserted; fallbacks turned off add nothing.
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: SAVED_TERRA, fallbacks: [], fallbackEnabled: true, configured: { ...ALL_KEYS, gemini: false } })),
+    ["openai:gpt-5.6-luna:low"],
+  );
+  assertEquals(withSafetyVisionFallbacks({ purpose: "product_truth", primary: SAVED_SPARK, fallbacks: [], fallbackEnabled: false, configured: ALL_KEYS }), []);
+  // The whole chain the analysis runs, with the primary first.
+  assertEquals(routeIds(productTruthRouteChain(SAVED_SPARK, saved)).slice(0, 3), [
+    "meta:muse-spark-1.3-contributor:medium",
+    "meta:muse-ember-1.0:medium",
+    "openai:gpt-6.1-terra:medium",
+  ]);
+});
+
+Deno.test("QA order is unchanged: GLM (low) after a Meta primary, then the saved fallback, then Gemini", () => {
+  const qaSaved = { provider: "meta", model: "muse-spark-1.3", thinkingLevel: "low" } as const;
+  const luna = { provider: "openai", model: "gpt-5.6-luna", thinkingLevel: "low" } as const;
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "qa", primary: qaSaved, fallbacks: [luna], fallbackEnabled: true, configured: ALL_KEYS })),
+    ["zai:glm-5.3-flash:low", "openai:gpt-5.6-luna:low", "gemini:gemini-3.8-flash:low"],
+  );
+});
+
+Deno.test("a Z.ai account with no balance is reported as exhausted credit and falls over without a retry", () => {
+  // Z.ai error codes (docs.z.ai/api-reference/api-code): HTTP 429, code 1113.
+  const empty = classifyVisionProviderFailure("zai", {
+    status: 429,
+    code: "1113",
+    message: "Insufficient balance or no resource package. Please recharge.",
+  });
+  assertEquals(empty.code, "provider_budget_exhausted");
+  assertEquals(empty.retryable, false);
+  assertEquals(empty.fallbackEligible, true);
+  // A real per-minute limit stays a short, retryable rate limit.
+  const tpm = classifyVisionProviderFailure("zai", { status: 429, code: "1302", message: "Rate limit reached for requests" });
+  assertEquals(tpm.code, "provider_rate_limited");
+  assertEquals(tpm.retryable, true);
 });

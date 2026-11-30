@@ -3,6 +3,7 @@ const MODEL_LABELS: Record<string, string> = {
   "muse-spark-1.3-contributor": "Meta Muse Spark 1.3",
   "muse-spark-1.3": "Meta Muse Spark 1.3",
   "muse-spark-1.2": "Meta Muse Spark 1.2",
+  "muse-ember-1.0": "Meta Muse Ember 1.0",
   "glm-5.3-flash": "Z.ai GLM 5.3 Flash",
   "glm-5.3-flashx": "Z.ai GLM 5.3 FlashX",
   "gpt-6.1-terra": "GPT 6.1 Terra",

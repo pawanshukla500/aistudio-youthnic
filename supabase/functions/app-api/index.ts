@@ -69,6 +69,8 @@ import {
   FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE,
   FAST_PRODUCT_TRUTH_ZAI_ROUTE,
   FAST_PRODUCT_TRUTH_GEMINI_ROUTE,
+  MUSE_EMBER_VISION_ROUTE,
+  withSafetyVisionFallbacks,
   ANALYZE_PROXY_BUDGET_MS,
   PRODUCT_TRUTH_PRIMARY_WINDOW_MS,
   PRODUCT_TRUTH_TIMEOUT_MS,
@@ -664,8 +666,9 @@ function defaultVisionRoute(args: {
 }): NormalizedAiModelRoute {
   if (Deno.env.get("META_MODEL_API_KEY")?.trim()) {
     return assertAllowedAiModelRoute(
+      // Muse Ember is the first choice for product analysis (owner, 30 Nov 2026); QA keeps Muse Spark.
       args.purpose === "product_truth"
-        ? FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE
+        ? MUSE_EMBER_VISION_ROUTE
         : { ...FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE, thinkingLevel: "low" },
       args.purpose,
       { strictJson: true },
@@ -696,9 +699,9 @@ function defaultVisionRoute(args: {
 
 function defaultVisionFallback(args: { purpose: VisionPurpose }): NormalizedAiModelRoute {
   if (args.purpose === "product_truth") {
-    if (Deno.env.get("ZAI_API_KEY")?.trim() && Deno.env.get("META_MODEL_API_KEY")?.trim()) {
+    if (Deno.env.get("META_MODEL_API_KEY")?.trim()) {
       return assertAllowedAiModelRoute(
-        FAST_PRODUCT_TRUTH_ZAI_ROUTE,
+        FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE,
         args.purpose,
         { strictJson: true },
       );
@@ -730,85 +733,35 @@ function defaultVisionFallback(args: { purpose: VisionPurpose }): NormalizedAiMo
   );
 }
 
+/** The server's provider keys, read once per policy so the order itself (aiModelPolicy.ts) stays pure. */
+function configuredVisionProviders() {
+  return {
+    meta: Boolean(Deno.env.get("META_MODEL_API_KEY")?.trim()),
+    zai: Boolean(Deno.env.get("ZAI_API_KEY")?.trim()),
+    openai: Boolean(Deno.env.get("OPENAI_API_KEY")?.trim()),
+    gemini: Boolean(Deno.env.get("GEMINI_API_KEY")?.trim()),
+  };
+}
+
 function appendSafetyVisionFallbacks(args: {
   purpose: VisionPurpose;
   primary?: NormalizedAiModelRoute;
   fallbacks: NormalizedAiModelRoute[];
   fallbackEnabled: boolean;
 }): NormalizedAiModelRoute[] {
-  const chain = [...args.fallbacks];
-  if (!args.fallbackEnabled) return chain;
-  const hasRoute = (provider: AiProvider, model?: string) =>
-    (args.primary?.provider === provider && (!model || args.primary.model === model)) ||
-    chain.some((route) => route.provider === provider && (!model || route.model === model));
-
-  if (args.purpose === "product_truth") {
-    if (
-      args.primary?.provider === "meta" &&
-      !hasRoute("zai") &&
-      Deno.env.get("ZAI_API_KEY")?.trim()
-    ) {
-      chain.unshift(assertAllowedAiModelRoute(FAST_PRODUCT_TRUTH_ZAI_ROUTE, args.purpose, { strictJson: true }));
-    }
-    const hasTerra = hasRoute("openai", "gpt-6.1-terra");
-    const hasLuna = hasRoute("openai", "gpt-5.6-luna");
-    const openAiAvailable = Boolean(
-      args.primary?.provider === "openai" ||
-      chain.some((r) => r.provider === "openai") ||
-      Deno.env.get("OPENAI_API_KEY")?.trim(),
-    );
-    if (!hasTerra && openAiAvailable) {
-      chain.push(assertAllowedAiModelRoute(OPENAI_TERRA_VISION_ROUTE, args.purpose, { strictJson: true }));
-    }
-    if (!hasLuna && openAiAvailable) {
-      chain.push(assertAllowedAiModelRoute(CHEAP_OPENAI_VISION_ROUTE, args.purpose, { strictJson: true }));
-    }
-  } else if (args.purpose === "qa" || args.purpose === "qa_escalation") {
-    if (
-      args.primary?.provider === "meta" &&
-      !hasRoute("zai") &&
-      Deno.env.get("ZAI_API_KEY")?.trim()
-    ) {
-      chain.unshift(assertAllowedAiModelRoute({ ...FAST_PRODUCT_TRUTH_ZAI_ROUTE, thinkingLevel: "low" }, args.purpose, { strictJson: true }));
-    }
-    if (!hasRoute("openai") && Deno.env.get("OPENAI_API_KEY")?.trim()) {
-      chain.push(assertAllowedAiModelRoute(CHEAP_OPENAI_VISION_ROUTE, args.purpose, { strictJson: true }));
-    }
-  }
-
-  if (
-    (args.purpose === "product_truth" || args.purpose === "qa" || args.purpose === "qa_escalation") &&
-    !hasRoute("gemini") &&
-    Deno.env.get("GEMINI_API_KEY")?.trim()
-  ) {
-    chain.push(assertAllowedAiModelRoute(FAST_PRODUCT_TRUTH_GEMINI_ROUTE, args.purpose, { strictJson: true }));
-  }
-  return chain;
+  return withSafetyVisionFallbacks({ ...args, configured: configuredVisionProviders() });
 }
 
 function defaultVisionFallbacks(args: { purpose: VisionPurpose }): NormalizedAiModelRoute[] {
   if (args.purpose === "product_truth") {
-    const routes: NormalizedAiModelRoute[] = [];
-    if (Deno.env.get("ZAI_API_KEY")?.trim() && Deno.env.get("META_MODEL_API_KEY")?.trim()) {
-      routes.push(assertAllowedAiModelRoute(
-        FAST_PRODUCT_TRUTH_ZAI_ROUTE,
-        args.purpose,
-        { strictJson: true },
-      ));
-    }
-    routes.push(
-      assertAllowedAiModelRoute(
-        OPENAI_TERRA_VISION_ROUTE,
-        args.purpose,
-        { strictJson: true },
-      ),
-      assertAllowedAiModelRoute(
-        CHEAP_OPENAI_VISION_ROUTE,
-        args.purpose,
-        { strictJson: true },
-      ),
-    );
-    return appendSafetyVisionFallbacks({ purpose: args.purpose, fallbacks: routes, fallbackEnabled: true });
+    // The default primary (Muse Ember) with GPT 6.1 Terra as its fallback: the same order a saved policy
+    // gets (Muse Spark 1.3 Contributor, Terra, GLM 5.3 Flash, Luna, Gemini).
+    return appendSafetyVisionFallbacks({
+      purpose: args.purpose,
+      primary: defaultVisionRoute(args),
+      fallbacks: [assertAllowedAiModelRoute(OPENAI_TERRA_VISION_ROUTE, args.purpose, { strictJson: true })],
+      fallbackEnabled: true,
+    });
   }
   if (Deno.env.get("META_MODEL_API_KEY")?.trim()) {
     const routes: NormalizedAiModelRoute[] = [];
