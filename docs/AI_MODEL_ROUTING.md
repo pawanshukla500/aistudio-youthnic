@@ -5,7 +5,7 @@ Which model does which job, who decides, and what happens when a model fails.
 ## The rule
 
 **The models saved in Administration → AI models are the models that run.** Code never
-inserts another model ahead of them or swaps one saved model for another. When `product_truth` uses a Meta Muse Spark primary with fallbacks enabled, `resolveVisionPolicy` (order in `withSafetyVisionFallbacks`, `lib/aiModelPolicy.ts`) adds **Meta Muse Ember 1.0** (`muse-ember-1.0:medium`, when `META_MODEL_API_KEY` is configured) right after it, then runs the **saved fallback**, then **Z.ai GLM 5.3 Flash** (`glm-5.3-flash:medium`, when `ZAI_API_KEY` is configured), then **OpenAI GPT 6.1 Terra** (`gpt-6.1-terra:medium`) and **OpenAI GPT 5.6 Luna** (`gpt-5.6-luna:low`) when they are not the saved fallback, and **Gemini 3.8 Flash** (`gemini-3.8-flash:low`) when configured. Until 30 Nov 2026 GLM ran ahead of the saved fallback; at 3-5 minutes per analysis it now follows it (the owner's decision of 23 Nov). Muse Ember was added at the owner's request on 30 Nov 2026. When there is no saved policy, the defaults below apply.
+inserts another model ahead of them or swaps one saved model for another. **Meta Muse Ember 1.0** (`muse-ember-1.0:medium`) is the first choice for `product_truth`: the default when nothing is saved, and the primary a new store saves at sign-up (owner's decision, 30 Nov 2026). When `product_truth` uses a Meta primary with fallbacks enabled, `resolveVisionPolicy` (order in `withSafetyVisionFallbacks`, `lib/aiModelPolicy.ts`) adds Meta's other model right after it (**Muse Spark 1.3 Contributor** after Muse Ember, Muse Ember after Muse Spark; when `META_MODEL_API_KEY` is configured and that model is not saved already), then runs the **saved fallback**, then **Z.ai GLM 5.3 Flash** (`glm-5.3-flash:medium`, when `ZAI_API_KEY` is configured), then **OpenAI GPT 6.1 Terra** (`gpt-6.1-terra:medium`) and **OpenAI GPT 5.6 Luna** (`gpt-5.6-luna:low`) when they are not the saved fallback, and **Gemini 3.8 Flash** (`gemini-3.8-flash:low`) when configured. Until 30 Nov 2026 GLM ran ahead of the saved fallback; at 3-5 minutes per analysis it now follows it (the owner's decision of 23 Nov). An organization that saved its own route keeps it: VB Export's saved primary is still Muse Spark 1.3 Contributor until it is changed in Administration. When there is no saved policy, the defaults below apply.
 
 Earlier versions broke this rule in several ways, and none of them may come back:
 
@@ -72,9 +72,9 @@ From Meta's documentation (dev.meta.ai, read 30 Nov 2026):
 - Input text, image, video, audio and PDF; output text. The same request body as Muse Spark on the Responses API (`https://api.meta.ai/v1/responses`), so the Meta adapter sends it unchanged.
 - Reasoning `"minimal"` to `"max"`; `"none"` returns HTTP 400; with no effort set it reasons at `"max"`. The analysis always sends `medium`, QA `low`.
 - $0.10 / 1M input, $0.50 / 1M output, $0.004 / 1M cached input up to 200K input tokens per request (three times that above 200K). 3,000 requests and 4M tokens per minute, counted separately from Muse Spark.
-- Meta positions it for high-volume, bounded work (sub-agent tasks, routing, large batches of images) and recommends Muse Spark or Muse Wonder for hard single-shot problems. It is therefore a fallback after Muse Spark, not a default primary; an administrator can still save it as the primary.
+- Meta positions it for high-volume, bounded work (sub-agent tasks, routing, large batches of images) and recommends Muse Spark or Muse Wonder for hard single-shot problems. The owner chose it as the first choice anyway (30 Nov 2026); Muse Spark 1.3 Contributor runs right after it, so a request Muse Ember cannot answer still reaches Muse Spark before any other provider.
 
-It can be chosen for `product_truth`, `qa` and `qa_escalation` in Administration. The FastAPI service tries it after both Muse Spark Contributor models (`META_VISION_CANDIDATES` in `backend/services/ai_clients.py`).
+It can be chosen for `product_truth`, `qa` and `qa_escalation` in Administration; QA keeps Muse Spark by default. The FastAPI service tries it first, then both Muse Spark Contributor models (`META_VISION_CANDIDATES` in `backend/services/ai_clients.py`).
 
 ## Product DNA consistency check
 
@@ -136,7 +136,7 @@ OpenAI and Meta Muse Spark vision calls support dual protocols. The first protoc
 
 | Purpose | Primary | Fallback |
 | --- | --- | --- |
-| `product_truth` | Meta `muse-spark-1.3-contributor` (`medium`), Z.ai `glm-5.3-flash` (`medium`) if only `ZAI_API_KEY` is set, or OpenAI `gpt-6.1-terra` (`medium`) | Hop 1: Meta `muse-ember-1.0` (`medium`, Meta primary only) · Hop 2: OpenAI `gpt-6.1-terra` (`medium`) · Hop 3: Z.ai `glm-5.3-flash` (`medium`, when `ZAI_API_KEY` set) · Hop 4: OpenAI `gpt-5.6-luna` (`low`) · Hop 5: Gemini `gemini-3.8-flash` (`low`) |
+| `product_truth` | Meta `muse-ember-1.0` (`medium`), Z.ai `glm-5.3-flash` (`medium`) if only `ZAI_API_KEY` is set, or OpenAI `gpt-6.1-terra` (`medium`) | Hop 1: Meta `muse-spark-1.3-contributor` (`medium`, Meta primary only; sibling `1.2-contributor`) · Hop 2: OpenAI `gpt-6.1-terra` (`medium`) · Hop 3: Z.ai `glm-5.3-flash` (`medium`, when `ZAI_API_KEY` set) · Hop 4: OpenAI `gpt-5.6-luna` (`low`) · Hop 5: Gemini `gemini-3.8-flash` (`low`) |
 | `qa` | Meta `muse-spark-1.3-contributor` (`low`) or Z.ai `glm-5.3-flash` (`low`) or OpenAI `gpt-5.6-luna` | Z.ai `glm-5.3-flash` (`low`) / OpenAI `gpt-5.6-luna` / `gpt-6.1-terra` / Gemini `gemini-3.8-flash` |
 | `image_generation` | OpenAI `gpt-image-2.6-sunburst` (`none`) | — |
 

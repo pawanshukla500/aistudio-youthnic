@@ -1562,8 +1562,25 @@ const SAVED_TERRA = { provider: "openai", model: "gpt-6.1-terra", thinkingLevel:
 const routeIds = (routes: { provider: string; model: string; thinkingLevel: string }[]) =>
   routes.map((route) => `${route.provider}:${route.model}:${route.thinkingLevel}`);
 
-Deno.test("analysis order: Muse Spark, Muse Ember, the saved fallback, then GLM, Luna and Gemini", () => {
-  // Production's saved policy since 21 Nov 2026: Muse Spark 1.3 Contributor, fallback GPT 6.1 Terra.
+Deno.test("analysis order: Muse Ember first by default, Muse Spark next, then the saved fallback, GLM, Luna and Gemini", () => {
+  // The new default (and a new store's saved policy): Muse Ember, fallback GPT 6.1 Terra.
+  const emberDefault = withSafetyVisionFallbacks({ purpose: "product_truth", primary: MUSE_EMBER_VISION_ROUTE, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: ALL_KEYS });
+  assertEquals(routeIds(productTruthRouteChain(MUSE_EMBER_VISION_ROUTE, emberDefault)), [
+    "meta:muse-ember-1.0:medium",
+    "meta:muse-spark-1.3-contributor:medium",
+    "openai:gpt-6.1-terra:medium",
+    "zai:glm-5.3-flash:medium",
+    "openai:gpt-5.6-luna:low",
+    "gemini:gemini-3.8-flash:low",
+  ]);
+  // Muse Spark saved as the fallback is used where it was saved, not added a second time.
+  const sparkSaved = { provider: "meta", model: "muse-spark-1.2-contributor", thinkingLevel: "medium" } as const;
+  assertEquals(
+    routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: MUSE_EMBER_VISION_ROUTE, fallbacks: [sparkSaved], fallbackEnabled: true, configured: { ...ALL_KEYS, gemini: false } })),
+    ["meta:muse-spark-1.2-contributor:medium", "zai:glm-5.3-flash:medium", "openai:gpt-6.1-terra:medium", "openai:gpt-5.6-luna:low"],
+  );
+
+  // VB Export's saved policy since 21 Nov 2026 (kept until it is changed): Muse Spark 1.3 Contributor, fallback GPT 6.1 Terra.
   const saved = withSafetyVisionFallbacks({ purpose: "product_truth", primary: SAVED_SPARK, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: ALL_KEYS });
   assertEquals(routeIds(saved), [
     "meta:muse-ember-1.0:medium",
@@ -1593,7 +1610,7 @@ Deno.test("analysis order: Muse Spark, Muse Ember, the saved fallback, then GLM,
   );
   assertEquals(
     routeIds(withSafetyVisionFallbacks({ purpose: "product_truth", primary: emberSaved, fallbacks: [SAVED_TERRA], fallbackEnabled: true, configured: { ...ALL_KEYS, gemini: false } })),
-    ["openai:gpt-6.1-terra:medium", "zai:glm-5.3-flash:medium", "openai:gpt-5.6-luna:low"],
+    ["meta:muse-spark-1.3-contributor:medium", "openai:gpt-6.1-terra:medium", "zai:glm-5.3-flash:medium", "openai:gpt-5.6-luna:low"],
   );
   // A non-Meta primary gets neither Meta nor GLM inserted; fallbacks turned off add nothing.
   assertEquals(

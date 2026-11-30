@@ -488,3 +488,19 @@ Deno.test("the Studio progress tiles name each pose's state, retry only a failed
   assert(studio.includes("await regeneratePose({ poseId: pose._id, requestedBy: user._id, poseQa: false, extraInstructions: \"\" });"));
   assert(studio.includes("aria-label={`Preview pose ${pose.poseNumber}, ${pose.title}`}"));
 });
+
+Deno.test("Muse Ember is the first choice for product analysis: the code default and a new store's saved policy", () => {
+  const source = Deno.readTextFileSync(new URL("../index.ts", import.meta.url)).replace(/\r\n/g, "\n");
+  const route = source.slice(source.indexOf("function defaultVisionRoute("), source.indexOf("function defaultVisionFallback("));
+  assert(route.includes('args.purpose === "product_truth"\n        ? MUSE_EMBER_VISION_ROUTE'), "no saved policy: Muse Ember first");
+  assert(route.includes('{ ...FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE, thinkingLevel: "low" }'), "QA keeps Muse Spark");
+  // The latest definition of app_enroll_seller decides what a new store saves.
+  const dir = new URL("../../../migrations/", import.meta.url);
+  const files = [...Deno.readDirSync(dir)].map((entry) => entry.name).filter((name) => name.endsWith(".sql")).sort();
+  const latest = files.filter((name) => Deno.readTextFileSync(new URL(name, dir)).includes("create or replace function public.app_enroll_seller(")).at(-1)!;
+  const sql = Deno.readTextFileSync(new URL(latest, dir));
+  assertEquals(latest, "20261130100000_muse_ember_first_for_new_stores.sql");
+  assert(sql.includes("(v_new_org_id, 'product_truth', 'meta', 'muse-ember-1.0', 'medium', true, 'openai', 'gpt-6.1-terra', 'medium', v_new_member_id),"));
+  assert(!sql.includes("'product_truth', 'meta', 'muse-spark-"), "a new store no longer saves Muse Spark first");
+  assert(sql.includes("grant execute on function public.app_enroll_seller(text, text) to authenticated, service_role;"));
+});

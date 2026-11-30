@@ -666,8 +666,9 @@ function defaultVisionRoute(args: {
 }): NormalizedAiModelRoute {
   if (Deno.env.get("META_MODEL_API_KEY")?.trim()) {
     return assertAllowedAiModelRoute(
+      // Muse Ember is the first choice for product analysis (owner, 30 Nov 2026); QA keeps Muse Spark.
       args.purpose === "product_truth"
-        ? FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE
+        ? MUSE_EMBER_VISION_ROUTE
         : { ...FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE, thinkingLevel: "low" },
       args.purpose,
       { strictJson: true },
@@ -700,7 +701,7 @@ function defaultVisionFallback(args: { purpose: VisionPurpose }): NormalizedAiMo
   if (args.purpose === "product_truth") {
     if (Deno.env.get("META_MODEL_API_KEY")?.trim()) {
       return assertAllowedAiModelRoute(
-        MUSE_EMBER_VISION_ROUTE,
+        FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE,
         args.purpose,
         { strictJson: true },
       );
@@ -753,8 +754,8 @@ function appendSafetyVisionFallbacks(args: {
 
 function defaultVisionFallbacks(args: { purpose: VisionPurpose }): NormalizedAiModelRoute[] {
   if (args.purpose === "product_truth") {
-    // The default Meta primary with GPT 6.1 Terra as its fallback: the same order a saved policy gets
-    // (Muse Ember, Terra, GLM 5.3 Flash, Luna, Gemini).
+    // The default primary (Muse Ember) with GPT 6.1 Terra as its fallback: the same order a saved policy
+    // gets (Muse Spark 1.3 Contributor, Terra, GLM 5.3 Flash, Luna, Gemini).
     return appendSafetyVisionFallbacks({
       purpose: args.purpose,
       primary: defaultVisionRoute(args),

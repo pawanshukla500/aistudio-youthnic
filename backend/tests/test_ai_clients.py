@@ -149,7 +149,7 @@ def test_meta_muse_spark_sibling_retry_uses_canonical_input(monkeypatch):
 
         def post(self, url, headers=None, json=None):
             calls.append({"url": url, "json": json})
-            if json["model"] == "muse-spark-1.3-contributor":
+            if json["model"] in ("muse-ember-1.0", "muse-spark-1.3-contributor"):
                 return FakeResp(404, {"error": {"message": "Model not found"}})
             return FakeResp(
                 200,
@@ -168,8 +168,7 @@ def test_meta_muse_spark_sibling_retry_uses_canonical_input(monkeypatch):
     assert result["provider"] == "meta"
     assert result["model"] == "muse-spark-1.2-contributor"
     assert result["reasoning"] == "medium"
-    assert calls[0]["json"]["model"] == "muse-spark-1.3-contributor"
-    assert calls[1]["json"]["model"] == "muse-spark-1.2-contributor"
+    assert [call["json"]["model"] for call in calls] == ["muse-ember-1.0", "muse-spark-1.3-contributor", "muse-spark-1.2-contributor"]
     assert calls[0]["json"]["input"][0]["role"] == "user"
     assert calls[0]["json"]["reasoning"] == {"effort": "medium"}
 
@@ -398,10 +397,10 @@ def test_invoke_vision_json_clamps_tight_budget_to_low_effort(monkeypatch):
     )
     assert result is not None
     assert result["reasoning"] == "low"
-    assert seen_efforts == [("muse-spark-1.3-contributor", "low")]
+    assert seen_efforts == [("muse-ember-1.0", "low")]
 
 
-def test_meta_sibling_retry_clamps_medium_to_low_when_budget_drops_below_60s(monkeypatch):
+def test_next_meta_candidate_clamps_medium_to_low_when_budget_drops_below_60s(monkeypatch):
     from services import ai_clients
 
     seen_calls = []
@@ -433,7 +432,7 @@ def test_meta_sibling_retry_clamps_medium_to_low_when_budget_drops_below_60s(mon
 
         def post(self, url, headers=None, json=None):
             seen_calls.append((json["model"], json["reasoning"]["effort"]))
-            if json["model"] == "muse-spark-1.3-contributor":
+            if json["model"] == "muse-ember-1.0":
                 clock["now"] += 20.0
                 return FakeResp(404, {"error": {"message": "Model not found"}})
             return FakeResp(200, {"output_text": '{"ok": true}'})
@@ -451,10 +450,10 @@ def test_meta_sibling_retry_clamps_medium_to_low_when_budget_drops_below_60s(mon
         deadline=175.0,
     )
     assert seen_calls == [
-        ("muse-spark-1.3-contributor", "medium"),
-        ("muse-spark-1.2-contributor", "low"),
+        ("muse-ember-1.0", "medium"),
+        ("muse-spark-1.3-contributor", "low"),
     ]
-    assert result["model"] == "muse-spark-1.2-contributor"
+    assert result["model"] == "muse-spark-1.3-contributor"
     assert result["reasoning"] == "low"
 
 
@@ -588,7 +587,7 @@ def test_meta_429_tpm_switches_to_sibling_then_falls_back_to_gpt61_terra(monkeyp
     )
     assert result is not None
     # Each Meta model is tried once on 429 (Meta limits each model separately), then GPT-6.1 Terra takes over
-    assert meta_models == ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor", "muse-ember-1.0"]
+    assert meta_models == ["muse-ember-1.0", "muse-spark-1.3-contributor", "muse-spark-1.2-contributor"]
     assert openai_calls == [("gpt-6.1-terra", "medium")]
     assert result["provider"] == "openai"
     assert result["model"] == "gpt-6.1-terra"
@@ -784,8 +783,8 @@ def test_invoke_vision_json_meta_then_openai_then_zai_glm_5_3_flash(monkeypatch)
     assert calls[4][:2] == ("zai", "glm-5.3-flash")
 
 
-def test_muse_ember_answers_when_meta_refuses_both_muse_spark_models(monkeypatch):
-    """Muse Spark 1.3 and 1.2 Contributor answer 404 model_not_found; Muse Ember 1.0 on the same key takes the request."""
+def test_muse_ember_is_the_first_choice_and_muse_spark_backs_it_up(monkeypatch):
+    """Muse Ember 1.0 is asked first; when Meta refuses it (404 model_not_found), Muse Spark 1.3 Contributor answers."""
     from services import ai_clients
 
     monkeypatch.setattr(settings, "META_MODEL_API_KEY", "meta_test_key")
@@ -815,24 +814,34 @@ def test_muse_ember_answers_when_meta_refuses_both_muse_spark_models(monkeypatch
 
         def post(self, url, headers=None, json=None):
             sent.append(json)
-            if json["model"].startswith("muse-spark-"):
+            if json["model"] in refused:
                 return FakeResp(404, {"error": {"message": "The requested model was not found.", "code": "model_not_found"}})
             return FakeResp(200, {"output_text": '{"garment_family": "kurta_or_kurti_set", "main_color": "kattha brown"}'})
 
     monkeypatch.setattr(ai_clients.httpx, "Client", FakeClient)
     monkeypatch.setattr(ai_clients.cache_manager, "record_provider_result", lambda *a, **k: None)
+    data = {"garment_family": "kurta_or_kurti_set", "main_color": "kattha brown"}
 
-    result = ai_clients.invoke_vision_json(
-        "Extract kurti DNA",
-        [{"role": "front", "mime_type": "image/jpeg", "base64": "YWJj"}],
-        purpose="product_truth",
-        timeout_budget_s=180.0,
-    )
-    assert [body["model"] for body in sent] == ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor", "muse-ember-1.0"]
-    assert result == {"provider": "meta", "model": "muse-ember-1.0", "reasoning": "medium", "data": {"garment_family": "kurta_or_kurti_set", "main_color": "kattha brown"}}
+    def run():
+        sent.clear()
+        return ai_clients.invoke_vision_json(
+            "Extract kurti DNA",
+            [{"role": "front", "mime_type": "image/jpeg", "base64": "YWJj"}],
+            purpose="product_truth",
+            timeout_budget_s=180.0,
+        )
+
+    refused = set()
+    assert run() == {"provider": "meta", "model": "muse-ember-1.0", "reasoning": "medium", "data": data}
+    assert [body["model"] for body in sent] == ["muse-ember-1.0"]
     # The same Responses body Muse Spark gets: role-only user message, reasoning effort, output cap.
-    assert sent[-1]["input"][0]["role"] == "user" and "type" not in sent[-1]["input"][0]
-    assert sent[-1]["reasoning"] == {"effort": "medium"}
+    assert sent[0]["input"][0]["role"] == "user" and "type" not in sent[0]["input"][0]
+    assert sent[0]["reasoning"] == {"effort": "medium"}
+    assert sent[0]["max_output_tokens"] == 16384
+
+    refused = {"muse-ember-1.0"}
+    assert run()["model"] == "muse-spark-1.3-contributor"
+    assert [body["model"] for body in sent] == ["muse-ember-1.0", "muse-spark-1.3-contributor"]
 
 
 def test_dna_seed_mapping_and_cross_sku_fingerprint_clone(monkeypatch):

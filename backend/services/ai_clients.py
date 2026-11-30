@@ -477,9 +477,9 @@ def _meta_vision_json(
     raise RuntimeError(f"Meta vision call failed: {last_err}")
 
 
-# Muse Spark (Contributor 1.3, then 1.2), then Muse Ember 1.0: same Responses API body, Standard mode,
-# reasoning "minimal" to "max" (owner's request, 30 Nov 2026). Mirrors the Edge chain in lib/aiModelPolicy.ts.
-META_VISION_CANDIDATES = ("muse-spark-1.3-contributor", "muse-spark-1.2-contributor", "muse-ember-1.0")
+# Muse Ember 1.0 first (owner's choice, 30 Nov 2026), then Muse Spark Contributor 1.3 and 1.2: the same
+# Responses API body. Mirrors the Edge default chain in lib/aiModelPolicy.ts.
+META_VISION_CANDIDATES = ("muse-ember-1.0", "muse-spark-1.3-contributor", "muse-spark-1.2-contributor")
 
 
 def _zai_reasoning_effort(effort: str) -> str:
@@ -777,7 +777,7 @@ def invoke_vision_json(
     purpose: str = "product_truth",
     timeout_budget_s: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Call Meta Muse Spark, then Muse Ember (medium for analysis/pose_planning) -> GPT 6.1 Terra (medium) / Luna -> Z.ai GLM-5.3-Flash -> Gemini.
+    """Call Meta Muse Ember, then Muse Spark (medium for analysis/pose_planning) -> GPT 6.1 Terra (medium) / Luna -> Z.ai GLM-5.3-Flash -> Gemini.
 
     GLM runs after the OpenAI hops, as in the Edge chain: at 3-5 minutes per analysis it was the slowest fallback.
 

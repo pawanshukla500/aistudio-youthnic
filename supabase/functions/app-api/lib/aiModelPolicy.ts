@@ -295,8 +295,8 @@ export const MUSE_EMBER_MODEL = "muse-ember-1.0";
 /**
  * Meta's efficient model: same Responses API, image input and request body as
  * Muse Spark, Standard mode only (no Contributor variant, no sibling), reasoning
- * "minimal" to "max" and never "none". Added at the owner's request on 30 Nov
- * 2026 for product analysis while Z.ai GLM had no credit.
+ * "minimal" to "max" and never "none". The owner made it the default first
+ * choice for product analysis on 30 Nov 2026 (Z.ai GLM had no credit).
  */
 export const MUSE_EMBER_VISION_ROUTE = {
   provider: "meta",
@@ -414,12 +414,13 @@ export type ConfiguredVisionProviders = {
 /**
  * The safety nets added after the routes saved in Administration.
  *
- * Product truth with a Muse Spark primary: Muse Ember, then the saved
- * fallback(s), then Z.ai GLM 5.3 Flash, then GPT 6.1 Terra and GPT 5.6 Luna when
- * they are not saved, then Gemini. GLM used to run ahead of the saved fallback;
- * at 3-5 minutes per analysis it now follows it (owner's decision, 23 Nov 2026).
- * QA keeps GLM (low) right after a Meta primary, then the saved fallback(s),
- * Luna when no OpenAI route is saved, then Gemini.
+ * Product truth with a Meta primary: Meta's other model right after it (Muse
+ * Spark 1.3 Contributor after Muse Ember, Muse Ember after Muse Spark), then the
+ * saved fallback(s), then Z.ai GLM 5.3 Flash, then GPT 6.1 Terra and GPT 5.6
+ * Luna when they are not saved, then Gemini. GLM used to run ahead of the saved
+ * fallback; at 3-5 minutes per analysis it now follows it (owner's decision,
+ * 23 Nov 2026). QA keeps GLM (low) right after a Meta primary, then the saved
+ * fallback(s), Luna when no OpenAI route is saved, then Gemini.
  */
 export function withSafetyVisionFallbacks(args: {
   purpose: AiModelPurpose;
@@ -437,8 +438,13 @@ export function withSafetyVisionFallbacks(args: {
   const add = (route: AiModelRoute) => assertAllowedAiModelRoute(route, purpose, { strictJson: true });
 
   if (purpose === "product_truth") {
-    if (primary?.provider === "meta" && primary.model.startsWith("muse-spark-") && configured.meta && !hasRoute("meta", MUSE_EMBER_MODEL)) {
-      chain.unshift(add(MUSE_EMBER_VISION_ROUTE));
+    if (primary?.provider === "meta" && configured.meta) {
+      const emberFirst = primary.model === MUSE_EMBER_MODEL;
+      const otherMetaSaved = emberFirst
+        ? chain.some((route) => route.provider === "meta" && route.model.startsWith("muse-spark-"))
+        : hasRoute("meta", MUSE_EMBER_MODEL);
+      // Meta recommends Muse Spark for the hardest single-shot work, so it backs up Muse Ember.
+      if (!otherMetaSaved) chain.unshift(add(emberFirst ? FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE : MUSE_EMBER_VISION_ROUTE));
     }
     if (primary?.provider === "meta" && configured.zai && !hasRoute("zai")) {
       chain.push(add(FAST_PRODUCT_TRUTH_ZAI_ROUTE));
