@@ -5,7 +5,7 @@ Which model does which job, who decides, and what happens when a model fails.
 ## The rule
 
 **The models saved in Administration → AI models are the models that run.** Code never
-inserts another model ahead of them or swaps one saved model for another. When `product_truth` uses Meta primary with fallbacks enabled, `resolveVisionPolicy` wires **Z.ai GLM 5.3 Flash** (`glm-5.3-flash:medium`, when `ZAI_API_KEY` is configured) right after Meta Muse Spark, followed by **OpenAI GPT 6.1 Terra** (`gpt-6.1-terra:medium`), **OpenAI GPT 5.6 Luna** (`gpt-5.6-luna:low`), and **Gemini 3.8 Flash** (`gemini-3.8-flash:low`) when configured. When there is no saved policy, the defaults below apply.
+inserts another model ahead of them or swaps one saved model for another. When `product_truth` uses a Meta Muse Spark primary with fallbacks enabled, `resolveVisionPolicy` (order in `withSafetyVisionFallbacks`, `lib/aiModelPolicy.ts`) adds **Meta Muse Ember 1.0** (`muse-ember-1.0:medium`, when `META_MODEL_API_KEY` is configured) right after it, then runs the **saved fallback**, then **Z.ai GLM 5.3 Flash** (`glm-5.3-flash:medium`, when `ZAI_API_KEY` is configured), then **OpenAI GPT 6.1 Terra** (`gpt-6.1-terra:medium`) and **OpenAI GPT 5.6 Luna** (`gpt-5.6-luna:low`) when they are not the saved fallback, and **Gemini 3.8 Flash** (`gemini-3.8-flash:low`) when configured. Until 30 Nov 2026 GLM ran ahead of the saved fallback; at 3-5 minutes per analysis it now follows it (the owner's decision of 23 Nov). Muse Ember was added at the owner's request on 30 Nov 2026. When there is no saved policy, the defaults below apply.
 
 Earlier versions broke this rule in several ways, and none of them may come back:
 
@@ -42,7 +42,7 @@ The chain moves to the next fallback when the current model fails for a reason a
 
 - model not available (404 / model not found / no access);
 - API key missing or rejected;
-- budget, quota or billing;
+- budget, quota or billing (including Z.ai's HTTP 429 code 1113, "Insufficient balance or no resource package": reported as exhausted credit, not as a rate limit);
 - rate limit;
 - timeout;
 - incomplete response;
@@ -58,11 +58,23 @@ message naming the secret (`META_MODEL_API_KEY`, `ZAI_API_KEY`, `OPENAI_API_KEY`
 ## Reasoning effort for product analysis
 
 Product analysis is one large multimodal JSON call. In the Studio it runs in a detached flight with a 600s budget (`STUDIO_ANALYSIS_FLIGHT_BUDGET_MS`), not inside one request.
-- **Meta Muse Spark** (`muse-spark-1.3-contributor` / `1.2-contributor` / `1.3` / `1.2`), **Z.ai GLM 5.3 Flash** (`glm-5.3-flash` / `glm-5.3-flashx`), **OpenAI GPT 6.1 Terra** (`gpt-6.1-terra`), and **OpenAI GPT 5.6 Luna** (`gpt-5.6-luna`) default to **medium** thinking (Meta/Z.ai/Terra) or **low** (Luna) and preserve explicit **high** or **medium** thinking during `product_truth` analysis & pose planning (`clampProductTruthThinking`) for deep chain-of-thought reasoning across garment construction, Farshi/saree drape taxonomy, styling, and 6-pose choreography.
+- **Meta Muse Spark** (`muse-spark-1.3-contributor` / `1.2-contributor` / `1.3` / `1.2`), **Meta Muse Ember** (`muse-ember-1.0`), **Z.ai GLM 5.3 Flash** (`glm-5.3-flash` / `glm-5.3-flashx`), **OpenAI GPT 6.1 Terra** (`gpt-6.1-terra`), and **OpenAI GPT 5.6 Luna** (`gpt-5.6-luna`) default to **medium** thinking (Meta/Z.ai/Terra) or **low** (Luna) and preserve explicit **high** or **medium** thinking during `product_truth` analysis & pose planning (`clampProductTruthThinking`) for deep chain-of-thought reasoning across garment construction, Farshi/saree drape taxonomy, styling, and 6-pose choreography.
 - **Z.ai GLM 5.3 Flash** uses forced thinking (`thinking: { type: "enabled" }`, `temperature: 1`, `top_p: 0.95`, `response_format: { type: "json_object" }`), mapping internal `low` -> `low`, `medium`/`high` -> `high` ("Enhanced Reasoning"), and `max` -> `max`, with 50 concurrent requests on `glm-5.3-flash` and automatic sibling failover to `glm-5.3-flashx` (20x concurrency, 200 tok/s).
 - Legacy heavy models (`gpt-5.6-terra`, `gpt-5.6-sol`, `gemini-*`) run at **low** reasoning (or lowest supported level; explicit `"none"` or `"minimal"` is preserved; Qwen runs with thinking off).
 - When any hop runs under an emergency tight deadline (`timeoutMs < 60s`), thinking is dynamically clamped to **low** (`clampProductTruthHopThinking`) to avoid timeout cascades while still letting Meta/Z.ai/Terra finish cleanly under standard failover budgets.
 QA keeps its saved reasoning, except that Gemini Flash models run at low.
+
+## Meta Muse Ember
+
+From Meta's documentation (dev.meta.ai, read 30 Nov 2026):
+
+- Model id `muse-ember-1.0`, Standard mode only: Meta does not train on the content, and there is no Contributor variant and no sibling id.
+- Input text, image, video, audio and PDF; output text. The same request body as Muse Spark on the Responses API (`https://api.meta.ai/v1/responses`), so the Meta adapter sends it unchanged.
+- Reasoning `"minimal"` to `"max"`; `"none"` returns HTTP 400; with no effort set it reasons at `"max"`. The analysis always sends `medium`, QA `low`.
+- $0.10 / 1M input, $0.50 / 1M output, $0.004 / 1M cached input up to 200K input tokens per request (three times that above 200K). 3,000 requests and 4M tokens per minute, counted separately from Muse Spark.
+- Meta positions it for high-volume, bounded work (sub-agent tasks, routing, large batches of images) and recommends Muse Spark or Muse Wonder for hard single-shot problems. It is therefore a fallback after Muse Spark, not a default primary; an administrator can still save it as the primary.
+
+It can be chosen for `product_truth`, `qa` and `qa_escalation` in Administration. The FastAPI service tries it after both Muse Spark Contributor models (`META_VISION_CANDIDATES` in `backend/services/ai_clients.py`).
 
 ## Product DNA consistency check
 
@@ -78,7 +90,7 @@ The pose planning graph (`POST /api/v1/plan`) makes no model call and has no pur
 ## Time budget (product analysis)
 
 - Studio analysis runs in a flight detached from the HTTP request (`lib/studioAnalysisFlights.ts`). The chain gets `STUDIO_ANALYSIS_FLIGHT_BUDGET_MS` (600s), holding 5s back (`VISION_GATEWAY_RESERVE_MS`). Each request waits until `ANALYZE_PROXY_BUDGET_MS` (280s, inside Railway's 300s proxy cut), then answers `analysisPending`; the Studio asks again with `resumeAnalysis` and joins the same flight. Design and production data: [docs/specs/studio-analysis-fallback-window.md](specs/studio-analysis-fallback-window.md).
-- In that flight the primary may run `PRODUCT_TRUTH_PRIMARY_WINDOW_MS` (240s; Meta's slowest success in 14 days was 224s), so after a Meta timeout Z.ai GLM 5.3 Flash (p50 202s) gets about 285s.
+- In that flight the primary may run `PRODUCT_TRUTH_PRIMARY_WINDOW_MS` (240s; Meta's slowest success in 14 days was 224s), so after a Meta Muse Spark timeout the next model (Muse Ember, then the saved fallback) gets about 285s.
 - While a fallback is still to come, the current hop keeps one `PRODUCT_TRUTH_FALLBACK_RESERVE_MS` (60s) window for the next one. Catalog preflight keeps the 280s request budget (`productTruthRemainingBudgetMs`).
 - A primary that fails fast (a 404, 429 rate-limit, or missing key) hands the next model nearly the whole budget.
 
@@ -124,7 +136,7 @@ OpenAI and Meta Muse Spark vision calls support dual protocols. The first protoc
 
 | Purpose | Primary | Fallback |
 | --- | --- | --- |
-| `product_truth` | Meta `muse-spark-1.3-contributor` (`medium`), Z.ai `glm-5.3-flash` (`medium`) if only `ZAI_API_KEY` is set, or OpenAI `gpt-6.1-terra` (`medium`) | Hop 1: Z.ai `glm-5.3-flash` (`medium`, when `ZAI_API_KEY` set) · Hop 2: OpenAI `gpt-6.1-terra` (`medium`) · Hop 3: OpenAI `gpt-5.6-luna` (`low`) · Hop 4: Gemini `gemini-3.8-flash` (`low`) |
+| `product_truth` | Meta `muse-spark-1.3-contributor` (`medium`), Z.ai `glm-5.3-flash` (`medium`) if only `ZAI_API_KEY` is set, or OpenAI `gpt-6.1-terra` (`medium`) | Hop 1: Meta `muse-ember-1.0` (`medium`, Meta primary only) · Hop 2: OpenAI `gpt-6.1-terra` (`medium`) · Hop 3: Z.ai `glm-5.3-flash` (`medium`, when `ZAI_API_KEY` set) · Hop 4: OpenAI `gpt-5.6-luna` (`low`) · Hop 5: Gemini `gemini-3.8-flash` (`low`) |
 | `qa` | Meta `muse-spark-1.3-contributor` (`low`) or Z.ai `glm-5.3-flash` (`low`) or OpenAI `gpt-5.6-luna` | Z.ai `glm-5.3-flash` (`low`) / OpenAI `gpt-5.6-luna` / `gpt-6.1-terra` / Gemini `gemini-3.8-flash` |
 | `image_generation` | OpenAI `gpt-image-2.6-sunburst` (`none`) | — |
 

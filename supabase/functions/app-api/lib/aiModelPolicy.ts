@@ -129,18 +129,21 @@ export const AI_MODEL_REGISTRY: Registry = {
       "muse-spark-1.2",
       "muse-spark-1.3-contributor",
       "muse-spark-1.2-contributor",
+      "muse-ember-1.0",
     ],
     qa: [
       "muse-spark-1.3",
       "muse-spark-1.2",
       "muse-spark-1.3-contributor",
       "muse-spark-1.2-contributor",
+      "muse-ember-1.0",
     ],
     qa_escalation: [
       "muse-spark-1.3",
       "muse-spark-1.2",
       "muse-spark-1.3-contributor",
       "muse-spark-1.2-contributor",
+      "muse-ember-1.0",
     ],
   },
   reve: {
@@ -233,7 +236,8 @@ export function allowedThinkingLevels(
   if (provider === "zai") return ZAI_THINKING;
   if (provider === "openai") return OPENAI_THINKING;
   if (provider === "meta") {
-    return text(route.model) === "muse-spark-1.3"
+    // "max" exists on Muse Spark 1.3 Standard and Muse Ember 1.0 only (Meta reasoning docs, Nov 2026).
+    return text(route.model) === "muse-spark-1.3" || text(route.model) === MUSE_EMBER_MODEL
       ? META_STANDARD_13_THINKING
       : META_THINKING;
   }
@@ -283,6 +287,20 @@ export const FAST_PRODUCT_TRUTH_ROUTE = {
 export const FAST_PRODUCT_TRUTH_CONTRIBUTOR_ROUTE = {
   provider: "meta",
   model: "muse-spark-1.3-contributor",
+  thinkingLevel: "medium",
+} as const satisfies NormalizedAiModelRoute;
+
+export const MUSE_EMBER_MODEL = "muse-ember-1.0";
+
+/**
+ * Meta's efficient model: same Responses API, image input and request body as
+ * Muse Spark, Standard mode only (no Contributor variant, no sibling), reasoning
+ * "minimal" to "max" and never "none". Added at the owner's request on 30 Nov
+ * 2026 for product analysis while Z.ai GLM had no credit.
+ */
+export const MUSE_EMBER_VISION_ROUTE = {
+  provider: "meta",
+  model: MUSE_EMBER_MODEL,
   thinkingLevel: "medium",
 } as const satisfies NormalizedAiModelRoute;
 
@@ -384,6 +402,62 @@ export const VISION_HOP_MIN_MS = 8_000;
  * fallback's budget. Every write is still awaited before the chain returns.
  */
 export const VISION_TELEMETRY_WAIT_MS = 2_000;
+
+/** Which provider keys the server holds. Passed in so the order below stays free of env reads. */
+export type ConfiguredVisionProviders = {
+  meta: boolean;
+  zai: boolean;
+  openai: boolean;
+  gemini: boolean;
+};
+
+/**
+ * The safety nets added after the routes saved in Administration.
+ *
+ * Product truth with a Muse Spark primary: Muse Ember, then the saved
+ * fallback(s), then Z.ai GLM 5.3 Flash, then GPT 6.1 Terra and GPT 5.6 Luna when
+ * they are not saved, then Gemini. GLM used to run ahead of the saved fallback;
+ * at 3-5 minutes per analysis it now follows it (owner's decision, 23 Nov 2026).
+ * QA keeps GLM (low) right after a Meta primary, then the saved fallback(s),
+ * Luna when no OpenAI route is saved, then Gemini.
+ */
+export function withSafetyVisionFallbacks(args: {
+  purpose: AiModelPurpose;
+  primary?: NormalizedAiModelRoute;
+  fallbacks: readonly NormalizedAiModelRoute[];
+  fallbackEnabled: boolean;
+  configured: ConfiguredVisionProviders;
+}): NormalizedAiModelRoute[] {
+  const chain = [...args.fallbacks];
+  if (!args.fallbackEnabled) return chain;
+  const { purpose, primary, configured } = args;
+  const hasRoute = (provider: AiProvider, model?: string) =>
+    (primary?.provider === provider && (!model || primary.model === model)) ||
+    chain.some((route) => route.provider === provider && (!model || route.model === model));
+  const add = (route: AiModelRoute) => assertAllowedAiModelRoute(route, purpose, { strictJson: true });
+
+  if (purpose === "product_truth") {
+    if (primary?.provider === "meta" && primary.model.startsWith("muse-spark-") && configured.meta && !hasRoute("meta", MUSE_EMBER_MODEL)) {
+      chain.unshift(add(MUSE_EMBER_VISION_ROUTE));
+    }
+    if (primary?.provider === "meta" && configured.zai && !hasRoute("zai")) {
+      chain.push(add(FAST_PRODUCT_TRUTH_ZAI_ROUTE));
+    }
+    const openAiAvailable = primary?.provider === "openai" || chain.some((route) => route.provider === "openai") || configured.openai;
+    if (openAiAvailable && !hasRoute("openai", OPENAI_TERRA_VISION_ROUTE.model)) chain.push(add(OPENAI_TERRA_VISION_ROUTE));
+    if (openAiAvailable && !hasRoute("openai", CHEAP_OPENAI_VISION_ROUTE.model)) chain.push(add(CHEAP_OPENAI_VISION_ROUTE));
+  } else if (purpose === "qa" || purpose === "qa_escalation") {
+    if (primary?.provider === "meta" && configured.zai && !hasRoute("zai")) {
+      chain.unshift(add({ ...FAST_PRODUCT_TRUTH_ZAI_ROUTE, thinkingLevel: "low" }));
+    }
+    if (!hasRoute("openai") && configured.openai) chain.push(add(CHEAP_OPENAI_VISION_ROUTE));
+  }
+
+  if (isVisionPurpose(purpose) && configured.gemini && !hasRoute("gemini")) {
+    chain.push(add(FAST_PRODUCT_TRUTH_GEMINI_ROUTE));
+  }
+  return chain;
+}
 
 function routeKey(route: Pick<NormalizedAiModelRoute, "provider" | "model">) {
   return `${text(route.provider)}:${text(route.model)}`;
@@ -870,6 +944,7 @@ export function aiModelDisplayLabel(model: string): string {
     "muse-spark-1.2": "Muse Spark 1.2 · Standard",
     "muse-spark-1.3-contributor": "Muse Spark 1.3 Contributor · trains on prompts",
     "muse-spark-1.2-contributor": "Muse Spark 1.2 Contributor · trains on prompts",
+    "muse-ember-1.0": "Muse Ember 1.0 · efficient, Standard",
     "glm-5.3-flash": "GLM 5.3 Flash · high-concurrency VLM fallback (50x concurrency)",
     "glm-5.3-flashx": "GLM 5.3 FlashX · ultra-fast 200 tok/s VLM (20x concurrency)",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
@@ -889,6 +964,9 @@ export function aiModelHelpText(model: string): string {
   }
   if (text(model) === "muse-spark-1.3" || text(model) === "muse-spark-1.2") {
     return "Standard Muse Spark does not train on your data. About $1.25 / 1M input and $4.25 / 1M output.";
+  }
+  if (text(model) === MUSE_EMBER_MODEL) {
+    return "Muse Ember is Meta's efficient model for high-volume work, including large batches of images. It takes the same requests as Muse Spark, runs in Standard mode only (Meta does not train on your data) and costs about $0.10 / 1M input and $0.50 / 1M output. Meta recommends Muse Spark for the hardest single-shot questions.";
   }
   if (text(model) === "glm-5.3-flash") {
     return "Z.ai GLM 5.3 Flash is a native multimodal VLM (320B total / 18B active parameters, 1M context, 128K output) with forced deep thinking and a 50-concurrent-request limit — ideal fallback after Meta Muse Spark before OpenAI GPT.";
@@ -1234,7 +1312,9 @@ export function classifyVisionProviderFailure(
   const budgetExhausted =
     status === 402 ||
     /monthly\s+(?:spend|spending)|spend(?:ing)?\s+cap|project\s+spend|billing|budget(?:\s+(?:has\s+)?(?:been\s+)?exceeded)?|quota(?:\s+(?:has\s+)?(?:been\s+)?exceeded)?|resource[_\s-]*exhausted|daily\s+limit/
-      .test(detail);
+      .test(detail) ||
+    // Z.ai answers an empty balance with HTTP 429, code 1113: not a per-minute limit, so no retry.
+    /insufficient\s+(?:balance|funds|credits?)|no\s+resource\s+package|please\s+recharge/.test(detail);
   if (budgetExhausted) {
     return failure(
       provider,

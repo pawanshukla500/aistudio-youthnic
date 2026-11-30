@@ -312,3 +312,12 @@ Deno.test("estimateJobCostUsd scales by pose count, model, quality, QA or DNA ch
   assertEquals(failedAnalysisLoad, 0.314);
 });
 
+Deno.test("vision cost calculates Meta Muse Ember 1.0 Standard rates and cached tokens", () => {
+  const calculated = extractVisionUsageAndCost({
+    usage: { input_tokens: 30000, output_tokens: 9000, input_tokens_details: { cached_tokens: 10000 } },
+  }, "meta", "muse-ember-1.0");
+  assertEquals(calculated.cachedTok, 10000);
+  // 20000 uncached * $0.10 + 10000 cached * $0.004 + 9000 output * $0.50 per 1M (Meta pricing, up to 200K input).
+  assertAlmostEquals(calculated.costUsd, (20000 * 0.10 + 10000 * 0.004 + 9000 * 0.50) / 1_000_000, 1e-8);
+  assertEquals(calculated.costSource, "estimated_public_rates_2026-11");
+});

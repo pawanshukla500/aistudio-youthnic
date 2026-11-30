@@ -89,6 +89,9 @@ export const META_VISION_PRICING: Record<string, VisionTokenRates> = {
   "muse-spark-1.2": { input: 1.25, output: 4.25, cached: 0.125, version: "2026-09", source: "meta_standard_muse" },
   "muse-spark-1.3-contributor": { input: 0.10, output: 0.20, cached: 0.002, version: "2026-09", source: "meta_contributor_muse" },
   "muse-spark-1.2-contributor": { input: 0.10, output: 0.20, cached: 0.002, version: "2026-09", source: "meta_contributor_muse" },
+  // shortcut: the up-to-200K-input tier; Meta bills a request over 200K input tokens at $0.30 / $1.50 / $0.012.
+  // An analysis is about 15-40K tokens. Add the second tier if a request ever approaches 200K.
+  "muse-ember-1.0": { input: 0.10, output: 0.50, cached: 0.004, version: "2026-11", source: "meta_standard_muse_ember" },
 };
 
 export const ZAI_VISION_PRICING: Record<string, VisionTokenRates> = {

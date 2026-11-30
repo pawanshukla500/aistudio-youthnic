@@ -386,7 +386,7 @@ def _meta_vision_json(
     last_err: Optional[Exception] = None
     started_at = time.monotonic()
     should_stop = False
-    for model_name in ("muse-spark-1.3-contributor", "muse-spark-1.2-contributor"):
+    for model_name in META_VISION_CANDIDATES:
         if should_stop:
             break
         for transient_attempt in range(2):
@@ -419,7 +419,8 @@ def _meta_vision_json(
                     now_elapsed = time.monotonic() - started_at
                     remaining_after = (deadline - time.monotonic()) if deadline is not None else max(0.0, float(timeout_s) - now_elapsed)
                     if resp.status_code == 429:
-                        if model_name == "muse-spark-1.3-contributor" and remaining_after >= 30.0:
+                        # Meta limits each model separately, so the next candidate still has room.
+                        if model_name != META_VISION_CANDIDATES[-1] and remaining_after >= 30.0:
                             break
                         should_stop = True
                         break
@@ -468,12 +469,17 @@ def _meta_vision_json(
                 if not should_stop and fast_network_err and transient_attempt == 0:
                     time.sleep(0.5)
                     continue
-                if not (fast_network_err and model_name == "muse-spark-1.3-contributor"):
+                if not (fast_network_err and model_name != META_VISION_CANDIDATES[-1]):
                     should_stop = True
                 break
     if last_err is not None:
         cache_manager.record_provider_result("meta", False, str(last_err))
     raise RuntimeError(f"Meta vision call failed: {last_err}")
+
+
+# Muse Spark (Contributor 1.3, then 1.2), then Muse Ember 1.0: same Responses API body, Standard mode,
+# reasoning "minimal" to "max" (owner's request, 30 Nov 2026). Mirrors the Edge chain in lib/aiModelPolicy.ts.
+META_VISION_CANDIDATES = ("muse-spark-1.3-contributor", "muse-spark-1.2-contributor", "muse-ember-1.0")
 
 
 def _zai_reasoning_effort(effort: str) -> str:
@@ -771,7 +777,9 @@ def invoke_vision_json(
     purpose: str = "product_truth",
     timeout_budget_s: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Call Meta Muse Spark (medium for analysis/pose_planning) -> Z.ai GLM-5.3-Flash -> GPT 6.1 Terra (medium) / Luna -> Gemini.
+    """Call Meta Muse Spark, then Muse Ember (medium for analysis/pose_planning) -> GPT 6.1 Terra (medium) / Luna -> Z.ai GLM-5.3-Flash -> Gemini.
+
+    GLM runs after the OpenAI hops, as in the Edge chain: at 3-5 minutes per analysis it was the slowest fallback.
 
     Returns None ONLY when no provider keys are configured (offline tests).
     """
@@ -823,32 +831,6 @@ def invoke_vision_json(
             logger.warning(f"Primary Meta vision ({purpose}) failed: {exc}")
             errors.append(f"meta: {exc}")
 
-    if has_zai:
-        remaining = deadline - time.monotonic()
-        if remaining >= 5:
-            later_provider = has_openai or has_gemini
-            reserve = (
-                35.0 if remaining >= 95.0
-                else 18.0 if remaining >= 78.0
-                else max(12.0, min(20.0, remaining * 0.35))
-            )
-            usable = remaining - reserve if later_provider and remaining > reserve + 8.0 else remaining
-            zai_timeout = int(max(10, usable))
-            zai_deadline = min(deadline, time.monotonic() + float(zai_timeout))
-            zai_effort = "low" if (is_analysis and zai_timeout < 60) else ("medium" if is_analysis else "low")
-            try:
-                return _zai_vision_json(
-                    prompt,
-                    images,
-                    model="glm-5.3-flash",
-                    reasoning_effort=zai_effort,
-                    timeout_s=zai_timeout,
-                    deadline=zai_deadline,
-                )
-            except Exception as exc:
-                logger.warning(f"Z.ai GLM-5.3-Flash fallback ({purpose}) failed: {exc}")
-                errors.append(f"glm-5.3-flash: {exc}")
-
     if has_openai:
         openai_candidates = (
             (("gpt-6.1-terra", "medium"), ("gpt-5.6-luna", "medium"), ("gpt-5.6-terra", "low"))
@@ -859,7 +841,7 @@ def invoke_vision_json(
             remaining = deadline - time.monotonic()
             if remaining < 5:
                 break
-            has_later_hop = idx < len(openai_candidates) - 1 or has_gemini
+            has_later_hop = idx < len(openai_candidates) - 1 or has_zai or has_gemini
             # Hold back runway for secondary OpenAI/Gemini hops without dropping
             # a default 80s budget below the 60s medium-effort threshold on gpt-6.1-terra.
             reserve = (
@@ -886,6 +868,32 @@ def invoke_vision_json(
                 logger.warning(f"OpenAI fallback {model_name} ({purpose}) failed: {exc}")
                 cache_manager.record_provider_result("openai", False, str(exc))
                 errors.append(f"{model_name}: {exc}")
+
+    if has_zai:
+        remaining = deadline - time.monotonic()
+        if remaining >= 5:
+            later_provider = has_gemini
+            reserve = (
+                35.0 if remaining >= 95.0
+                else 18.0 if remaining >= 78.0
+                else max(12.0, min(20.0, remaining * 0.35))
+            )
+            usable = remaining - reserve if later_provider and remaining > reserve + 8.0 else remaining
+            zai_timeout = int(max(10, usable))
+            zai_deadline = min(deadline, time.monotonic() + float(zai_timeout))
+            zai_effort = "low" if (is_analysis and zai_timeout < 60) else ("medium" if is_analysis else "low")
+            try:
+                return _zai_vision_json(
+                    prompt,
+                    images,
+                    model="glm-5.3-flash",
+                    reasoning_effort=zai_effort,
+                    timeout_s=zai_timeout,
+                    deadline=zai_deadline,
+                )
+            except Exception as exc:
+                logger.warning(f"Z.ai GLM-5.3-Flash fallback ({purpose}) failed: {exc}")
+                errors.append(f"glm-5.3-flash: {exc}")
 
     if has_gemini:
         remaining = deadline - time.monotonic()

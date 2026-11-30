@@ -587,8 +587,8 @@ def test_meta_429_tpm_switches_to_sibling_then_falls_back_to_gpt61_terra(monkeyp
         timeout_budget_s=180.0,
     )
     assert result is not None
-    # Each Meta model is tried once on 429 (no redundant same-model retry), then GPT-6.1 Terra takes over
-    assert meta_models == ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor"]
+    # Each Meta model is tried once on 429 (Meta limits each model separately), then GPT-6.1 Terra takes over
+    assert meta_models == ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor", "muse-ember-1.0"]
     assert openai_calls == [("gpt-6.1-terra", "medium")]
     assert result["provider"] == "openai"
     assert result["model"] == "gpt-6.1-terra"
@@ -739,8 +739,8 @@ def test_python_sentry_telemetry_dsn_and_envelope():
     assert len(envelope.strip().split("\n")) == 3
 
 
-def test_invoke_vision_json_meta_to_zai_glm_5_3_flash_to_openai_fallback(monkeypatch):
-    """When Meta Muse Spark fails, invoke_vision_json fails over to Z.ai GLM-5.3-Flash (with FlashX sibling retry) before OpenAI GPT."""
+def test_invoke_vision_json_meta_then_openai_then_zai_glm_5_3_flash(monkeypatch):
+    """When every Meta model fails, the OpenAI hops run before Z.ai GLM-5.3-Flash, which answers last (3-5 min per analysis)."""
     monkeypatch.setattr(settings, "META_MODEL_API_KEY", "meta-test-key")
     monkeypatch.setattr(settings, "ZAI_API_KEY", "zai-test-key")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "openai-test-key")
@@ -761,21 +761,78 @@ def test_invoke_vision_json_meta_to_zai_glm_5_3_flash_to_openai_fallback(monkeyp
             "data": {"garment_family": "kurta_or_kurti_set", "main_color": "maroon"},
         }
 
+    def fake_openai(prompt, images, model="gpt-5.6-luna", reasoning_effort="medium", timeout_s=60):
+        calls.append(("openai", model))
+        raise RuntimeError("Error code: 402 - billing hard limit reached")
+
     monkeypatch.setattr("services.ai_clients._meta_vision_json", fake_meta)
     monkeypatch.setattr("services.ai_clients._zai_vision_json", fake_zai)
+    monkeypatch.setattr("services.ai_clients._langchain_openai_vision_json", fake_openai)
+    monkeypatch.setattr("services.ai_clients.cache_manager.record_provider_result", lambda *a, **k: None)
 
     result = invoke_vision_json(
         "Extract kurti DNA",
         [{"role": "front", "mime_type": "image/jpeg", "base64": "YWJj"}],
         purpose="product_truth",
-        timeout_budget_s=180.0,
+        timeout_budget_s=240.0,
     )
     assert result is not None
     assert result["provider"] == "zai"
     assert result["model"] == "glm-5.3-flash"
-    assert result["reasoning"] == "medium"
     assert calls[0][0] == "meta"
-    assert calls[1] == ("zai", "glm-5.3-flash", "medium")
+    assert calls[1:4] == [("openai", "gpt-6.1-terra"), ("openai", "gpt-5.6-luna"), ("openai", "gpt-5.6-terra")]
+    assert calls[4][:2] == ("zai", "glm-5.3-flash")
+
+
+def test_muse_ember_answers_when_meta_refuses_both_muse_spark_models(monkeypatch):
+    """Muse Spark 1.3 and 1.2 Contributor answer 404 model_not_found; Muse Ember 1.0 on the same key takes the request."""
+    from services import ai_clients
+
+    monkeypatch.setattr(settings, "META_MODEL_API_KEY", "meta_test_key")
+    monkeypatch.setattr(settings, "ZAI_API_KEY", "")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    sent = []
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.content = b"{}"
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            sent.append(json)
+            if json["model"].startswith("muse-spark-"):
+                return FakeResp(404, {"error": {"message": "The requested model was not found.", "code": "model_not_found"}})
+            return FakeResp(200, {"output_text": '{"garment_family": "kurta_or_kurti_set", "main_color": "kattha brown"}'})
+
+    monkeypatch.setattr(ai_clients.httpx, "Client", FakeClient)
+    monkeypatch.setattr(ai_clients.cache_manager, "record_provider_result", lambda *a, **k: None)
+
+    result = ai_clients.invoke_vision_json(
+        "Extract kurti DNA",
+        [{"role": "front", "mime_type": "image/jpeg", "base64": "YWJj"}],
+        purpose="product_truth",
+        timeout_budget_s=180.0,
+    )
+    assert [body["model"] for body in sent] == ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor", "muse-ember-1.0"]
+    assert result == {"provider": "meta", "model": "muse-ember-1.0", "reasoning": "medium", "data": {"garment_family": "kurta_or_kurti_set", "main_color": "kattha brown"}}
+    # The same Responses body Muse Spark gets: role-only user message, reasoning effort, output cap.
+    assert sent[-1]["input"][0]["role"] == "user" and "type" not in sent[-1]["input"][0]
+    assert sent[-1]["reasoning"] == {"effort": "medium"}
 
 
 def test_dna_seed_mapping_and_cross_sku_fingerprint_clone(monkeypatch):
