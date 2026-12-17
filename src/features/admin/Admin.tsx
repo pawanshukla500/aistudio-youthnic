@@ -17,12 +17,14 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  KeyRound,
   Trash2,
   UserCog,
   Users,
   Wallet,
   X,
 } from "lucide-react";
+import { ApiAccessPanel } from "./ApiAccessPanel";
 import { RechargeRequests } from "./RechargeRequests";
 import { useWorkspace } from "../../lib/WorkspaceContext";
 import { getErrorMessage } from "../../lib/errors";
@@ -74,7 +76,7 @@ type AdminOverview = {
   aiModelPolicies?: AiModelPolicy[];
   aiModelRegistry?: AiModelRegistryEntry[];
 };
-type Tab = "users" | "teams" | "roles" | "automation" | "ai" | "system" | "flow" | "costs" | "recharges";
+type Tab = "users" | "teams" | "roles" | "automation" | "ai" | "system" | "flow" | "costs" | "recharges" | "api";
 
 const managedAiPurposes: Array<{ purpose: AiPolicyPurpose; label: string; description: string }> = [
   {
@@ -430,6 +432,7 @@ export function Admin() {
   // tab never shows to a delegated admin who would only get its error.
   const canApproveRecharges =
     organization.is_primary === true && (isAdmin || workspacePermissions.includes("admin.settings"));
+  const canManageApiAccess = isAdmin || workspacePermissions.includes("admin.settings");
   const { data: overview, error: overviewError } = useQuery(api.admin.overview, {
     organizationId: organization._id,
   }) as { data: AdminOverview | undefined; error: any };
@@ -968,6 +971,7 @@ export function Admin() {
             { id: "ai", label: "AI routing", icon: Brain },
             { id: "system", label: "System", icon: Activity },
             { id: "costs", label: "Cost Breakdown", icon: Database },
+            ...(canManageApiAccess ? [{ id: "api", label: "API access", icon: KeyRound }] : []),
             ...(canApproveRecharges ? [{ id: "recharges", label: "Recharges", icon: Wallet }] : []),
           ].map(({ id, label, icon: Icon }) => (
             <button
@@ -1545,6 +1549,7 @@ export function Admin() {
         )}
         
         {tab === "recharges" && canApproveRecharges && <RechargeRequests />}
+        {tab === "api" && canManageApiAccess && <ApiAccessPanel />}
 
         {tab === "costs" && (
           <section className="space-y-6">

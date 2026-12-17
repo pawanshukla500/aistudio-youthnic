@@ -105,17 +105,34 @@ app = FastAPI(
 )
 
 
+def begin_api_activity() -> None:
+    """Count an in-flight API call so the idle releaser does not close the pool under it."""
+    global _active_api_requests, _idle_timer
+    with _activity_lock:
+        _active_api_requests += 1
+        if _idle_timer is not None:
+            _idle_timer.cancel()
+            _idle_timer = None
+
+
+def end_api_activity(*, trim_memory: bool = False) -> None:
+    global _active_api_requests, _last_api_activity_mono
+    with _activity_lock:
+        _active_api_requests = max(0, _active_api_requests - 1)
+        _last_api_activity_mono = time.monotonic()
+        idle = _active_api_requests == 0
+    if idle:
+        if trim_memory:
+            release_process_memory()
+        _schedule_idle_release()
+
+
 @app.middleware("http")
 async def idle_resource_and_memory_middleware(request: Request, call_next):
-    global _active_api_requests, _last_api_activity_mono, _idle_timer
     path = request.url.path or ""
     is_api_call = path.startswith("/api/")
     if is_api_call:
-        with _activity_lock:
-            _active_api_requests += 1
-            if _idle_timer is not None:
-                _idle_timer.cancel()
-                _idle_timer = None
+        begin_api_activity()
     try:
         return await call_next(request)
     except Exception as exc:
@@ -126,15 +143,7 @@ async def idle_resource_and_memory_middleware(request: Request, call_next):
         raise
     finally:
         if is_api_call:
-            should_trim_now = path == "/api/v1/dna/extract"
-            with _activity_lock:
-                _active_api_requests = max(0, _active_api_requests - 1)
-                _last_api_activity_mono = time.monotonic()
-                no_active = _active_api_requests == 0
-            if no_active:
-                if should_trim_now:
-                    release_process_memory()
-                _schedule_idle_release()
+            end_api_activity(trim_memory=path == "/api/v1/dna/extract")
 
 cors_origins = [o.strip() for o in (settings.CORS_ORIGINS or "*").split(",") if o.strip()] or ["*"]
 app.add_middleware(
@@ -164,4 +173,4 @@ async def root():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=settings.PORT, reload=False)
+    uvicorn.run("server:app", host="0.0.0.0", port=settings.PORT, reload=False)

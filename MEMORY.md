@@ -136,3 +136,4 @@ Spec: `docs/specs/reference-pose-expression-planning.md`. Contract: `supabase/fu
    - `Validate application` + `Deploy Supabase database and Edge Function` (`supabase/functions/app-api` + migrations).
    - `Deploy web app to Cloud Run` + Railway auto-deploys (`functions`, `FastAPI`).
    Always monitor GitHub Actions & Railway deployments to green/SUCCESS completion.
+7. **Public catalog API (`https://aistudio-api.youthnic.shop`):** `backend/public_api.py`, reached only when the request host is that domain (`backend/server.py`). Administration → API access mints `ysk_` keys and `yss_` sessions (SHA-256 at rest, `organization_api_keys` / `organization_api_sessions`). The API reads SKU generation images, shoot details, and stored QC reports. It does not generate images and it does not re-run vision QA. The orchestrator on `fastapi.railway.internal` stays the internal DNA and pose-planning service.

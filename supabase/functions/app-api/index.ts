@@ -52,6 +52,19 @@ import {
 import { assertGenerationPromptWithinLimit, composeGenerationPrompt, isFarshiGeneration, promptReferenceSlots } from "./lib/generationPrompt.ts";
 import { buildPoseScores, humanVerdictTransition, observationFromDna, posePlanObservationVersion } from "./lib/posePlanOutcomes.ts";
 import {
+  API_KEY_PREFIX,
+  API_SESSION_PREFIX,
+  MAX_ACTIVE_API_KEYS,
+  MAX_LIVE_SESSIONS,
+  assertCapacity,
+  clampTtlHours,
+  cleanKeyName,
+  cleanSessionLabel,
+  mintToken,
+  sha256Hex,
+  tokenPrefix,
+} from "./lib/apiAccess.ts";
+import {
   AI_MODEL_REGISTRY,
   AI_PROVIDERS,
   aiModelDisplayLabel,
@@ -6091,6 +6104,131 @@ async function adminRechargesApproveOperation(request: Request, args: JsonRecord
   return data;
 }
 
+const CATALOG_API_BASE = "https://aistudio-api.youthnic.shop";
+
+async function requireApiAccess(request: Request) {
+  const { workspace } = await workspaceFor(request);
+  if (!workspace.isAdmin && !workspace.permissions.includes("admin.settings")) {
+    throw new Error("Permission required: admin.settings");
+  }
+  return workspace;
+}
+
+async function adminApiAccessList(request: Request) {
+  const workspace = await requireApiAccess(request);
+  const orgId = workspace.organization.id;
+  const [keysResult, sessionsResult] = await Promise.all([
+    service.from("organization_api_keys").select("id,name,key_prefix,scopes,created_at,revoked_at,last_used_at").eq("organization_id", orgId).order("created_at", { ascending: false }),
+    service.from("organization_api_sessions").select("id,api_key_id,token_prefix,label,expires_at,created_at,revoked_at,last_used_at").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(50),
+  ]);
+  if (keysResult.error) throw new Error(keysResult.error.message);
+  if (sessionsResult.error) throw new Error(sessionsResult.error.message);
+  return {
+    apiBaseUrl: CATALOG_API_BASE,
+    docsUrl: `${CATALOG_API_BASE}/docs`,
+    keys: keysResult.data || [],
+    sessions: sessionsResult.data || [],
+  };
+}
+
+async function adminApiAccessCreateKey(request: Request, args: JsonRecord) {
+  const workspace = await requireApiAccess(request);
+  const name = cleanKeyName(args.name);
+  const { count, error: countError } = await service.from("organization_api_keys").select("id", { count: "exact", head: true }).eq("organization_id", workspace.organization.id).is("revoked_at", null);
+  if (countError) throw new Error(countError.message);
+  assertCapacity(count || 0, MAX_ACTIVE_API_KEYS, "This organization already has 20 active API keys. Revoke one first.");
+  const secret = mintToken(API_KEY_PREFIX);
+  const { data, error } = await service.from("organization_api_keys").insert({
+    organization_id: workspace.organization.id,
+    name,
+    key_prefix: tokenPrefix(secret),
+    key_hash: await sha256Hex(secret),
+    scopes: ["catalog.read"],
+    created_by_member_id: workspace.member.id,
+  }).select("id,name,key_prefix,scopes,created_at").single();
+  if (error || !data) throw new Error(error?.message || "Could not create the API key.");
+  await service.from("audit_logs").insert({
+    organization_id: workspace.organization.id, actor_member_id: workspace.member.id, actor_email: workspace.user.email,
+    action: "admin.api_key.created", resource_type: "organization_api_key", resource_id: data.id,
+    metadata: { name, keyPrefix: data.key_prefix },
+  });
+  return { ...data, secret };
+}
+
+async function adminApiAccessRevokeKey(request: Request, args: JsonRecord) {
+  const workspace = await requireApiAccess(request);
+  const keyId = String(args.keyId || args.key_id || "");
+  if (!keyId) throw new Error("API key not found.");
+  const { data: key, error } = await service.from("organization_api_keys").select("id,name,key_prefix,revoked_at").eq("id", keyId).eq("organization_id", workspace.organization.id).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!key) throw new Error("API key not found.");
+  if (!key.revoked_at) {
+    const now = new Date().toISOString();
+    const [keyUpdate, sessionUpdate] = await Promise.all([
+      service.from("organization_api_keys").update({ revoked_at: now }).eq("id", keyId).eq("organization_id", workspace.organization.id),
+      service.from("organization_api_sessions").update({ revoked_at: now }).eq("api_key_id", keyId).eq("organization_id", workspace.organization.id).is("revoked_at", null),
+    ]);
+    if (keyUpdate.error) throw new Error(keyUpdate.error.message);
+    if (sessionUpdate.error) throw new Error(sessionUpdate.error.message);
+    await service.from("audit_logs").insert({
+      organization_id: workspace.organization.id, actor_member_id: workspace.member.id, actor_email: workspace.user.email,
+      action: "admin.api_key.revoked", resource_type: "organization_api_key", resource_id: keyId,
+      metadata: { name: key.name, keyPrefix: key.key_prefix },
+    });
+  }
+  return { revoked: true, id: keyId };
+}
+
+async function adminApiAccessCreateSession(request: Request, args: JsonRecord) {
+  const workspace = await requireApiAccess(request);
+  const keyId = String(args.keyId || args.key_id || "");
+  const label = cleanSessionLabel(args.label);
+  const ttlHours = clampTtlHours(args.ttlHours ?? args.ttl_hours);
+  const { data: key, error } = await service.from("organization_api_keys").select("id,revoked_at").eq("id", keyId).eq("organization_id", workspace.organization.id).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!key || key.revoked_at) throw new Error("Choose an active API key.");
+  const { count, error: countError } = await service.from("organization_api_sessions").select("id", { count: "exact", head: true }).eq("organization_id", workspace.organization.id).is("revoked_at", null).gt("expires_at", new Date().toISOString());
+  if (countError) throw new Error(countError.message);
+  assertCapacity(count || 0, MAX_LIVE_SESSIONS, "This organization already has 50 live sessions. Revoke one first.");
+  const secret = mintToken(API_SESSION_PREFIX);
+  const expiresAt = new Date(Date.now() + ttlHours * 3_600_000).toISOString();
+  const { data, error: insertError } = await service.from("organization_api_sessions").insert({
+    organization_id: workspace.organization.id,
+    api_key_id: keyId,
+    token_hash: await sha256Hex(secret),
+    token_prefix: tokenPrefix(secret),
+    label,
+    expires_at: expiresAt,
+    created_by_member_id: workspace.member.id,
+  }).select("id,api_key_id,token_prefix,label,expires_at,created_at").single();
+  if (insertError || !data) throw new Error(insertError?.message || "Could not create the session.");
+  await service.from("audit_logs").insert({
+    organization_id: workspace.organization.id, actor_member_id: workspace.member.id, actor_email: workspace.user.email,
+    action: "admin.api_session.created", resource_type: "organization_api_session", resource_id: data.id,
+    metadata: { keyId, label, expiresAt },
+  });
+  return { ...data, secret };
+}
+
+async function adminApiAccessRevokeSession(request: Request, args: JsonRecord) {
+  const workspace = await requireApiAccess(request);
+  const sessionId = String(args.sessionId || args.session_id || "");
+  if (!sessionId) throw new Error("Session not found.");
+  const { data: row, error } = await service.from("organization_api_sessions").select("id,revoked_at").eq("id", sessionId).eq("organization_id", workspace.organization.id).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!row) throw new Error("Session not found.");
+  if (!row.revoked_at) {
+    const { error: updateError } = await service.from("organization_api_sessions").update({ revoked_at: new Date().toISOString() }).eq("id", sessionId).eq("organization_id", workspace.organization.id);
+    if (updateError) throw new Error(updateError.message);
+    await service.from("audit_logs").insert({
+      organization_id: workspace.organization.id, actor_member_id: workspace.member.id, actor_email: workspace.user.email,
+      action: "admin.api_session.revoked", resource_type: "organization_api_session", resource_id: sessionId,
+      metadata: {},
+    });
+  }
+  return { revoked: true, id: sessionId };
+}
+
 async function adminOverview(request: Request) {
   const { workspace } = await workspaceFor(request);
   if (!workspace.isAdmin && !workspace.permissions.some((permission) => permission.startsWith("admin."))) throw new Error("You do not have access to the admin console.");
@@ -6141,6 +6279,7 @@ async function adminOverview(request: Request) {
       canManageUsers: workspace.isAdmin || workspace.permissions.includes("admin.users.manage"),
       canManageRoles: workspace.isAdmin || workspace.permissions.includes("admin.roles.manage"),
       canManageSettings: workspace.isAdmin || workspace.permissions.includes("admin.settings"),
+      canManageApiAccess: workspace.isAdmin || workspace.permissions.includes("admin.settings"),
     },
     health: {
       supabase: true, firebaseConfigured: Boolean(Deno.env.get("FIREBASE_SERVICE_ACCOUNT")),
@@ -10256,6 +10395,11 @@ const appRequestHandler = async (request: Request) => {
         return { ack: true };
       },
       "admin.overview": () => adminOverview(request),
+      "admin.apiAccess": () => adminApiAccessList(request),
+      "admin.apiAccess.createKey": () => adminApiAccessCreateKey(request, args),
+      "admin.apiAccess.revokeKey": () => adminApiAccessRevokeKey(request, args),
+      "admin.apiAccess.createSession": () => adminApiAccessCreateSession(request, args),
+      "admin.apiAccess.revokeSession": () => adminApiAccessRevokeSession(request, args),
       "admin.generationFlow.list": () => adminGenerationFlowList(request),
       "admin.generationFlow.get": () => adminGenerationFlowGet(request, args),
       "history.generationFlow.get": () => historyGenerationFlowGet(request, args),
