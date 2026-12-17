@@ -3409,6 +3409,7 @@ export type Database = {
         Row: {
           created_at: string;
           created_by_member_id: string | null;
+          expires_at: string | null;
           id: string;
           key_hash: string;
           key_prefix: string;
@@ -3422,6 +3423,7 @@ export type Database = {
         Insert: {
           created_at?: string;
           created_by_member_id?: string | null;
+          expires_at?: string | null;
           id?: string;
           key_hash: string;
           key_prefix: string;
@@ -3434,6 +3436,7 @@ export type Database = {
         Update: {
           created_at?: string;
           created_by_member_id?: string | null;
+          expires_at?: string | null;
           id?: string;
           key_hash?: string;
           key_prefix?: string;
@@ -3465,7 +3468,7 @@ export type Database = {
           api_key_id: string;
           created_at: string;
           created_by_member_id: string | null;
-          expires_at: string;
+          expires_at: string | null;
           id: string;
           label: string;
           last_used_at: string | null;
@@ -3479,7 +3482,7 @@ export type Database = {
           api_key_id: string;
           created_at?: string;
           created_by_member_id?: string | null;
-          expires_at: string;
+          expires_at?: string | null;
           id?: string;
           label?: string;
           last_used_at?: string | null;
@@ -3492,7 +3495,7 @@ export type Database = {
           api_key_id?: string;
           created_at?: string;
           created_by_member_id?: string | null;
-          expires_at?: string;
+          expires_at?: string | null;
           id?: string;
           label?: string;
           last_used_at?: string | null;
