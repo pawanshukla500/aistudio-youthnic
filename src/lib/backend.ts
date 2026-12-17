@@ -161,7 +161,7 @@ export const api = {
   eventIntelligence: { roadmap: "eventIntelligence.roadmap", runResearch: "eventIntelligence.runResearch", seedCalendar: "eventIntelligence.seedCalendar" },
   eventDigest: { sendDigestNow: "eventDigest.sendDigestNow" },
   events: { create: "events.create" },
-  admin: { overview: "admin.overview", upsertTeam: "admin.upsertTeam", updateRolePermissions: "admin.updateRolePermissions", updateAutomationSettings: "admin.updateAutomationSettings", updateAiModelPolicies: "admin.updateAiModelPolicies", probeAiRoute: "admin.probeAiRoute", syncOpenAiUsage: "admin.syncOpenAiUsage" },
+  admin: { overview: "admin.overview", apiAccess: "admin.apiAccess", createApiKey: "admin.apiAccess.createKey", revokeApiKey: "admin.apiAccess.revokeKey", createApiSession: "admin.apiAccess.createSession", revokeApiSession: "admin.apiAccess.revokeSession", upsertTeam: "admin.upsertTeam", updateRolePermissions: "admin.updateRolePermissions", updateAutomationSettings: "admin.updateAutomationSettings", updateAiModelPolicies: "admin.updateAiModelPolicies", probeAiRoute: "admin.probeAiRoute", syncOpenAiUsage: "admin.syncOpenAiUsage" },
   authActions: { createUser: "authActions.createUser", updateMemberAccess: "authActions.updateMemberAccess", deleteMember: "authActions.deleteMember" },
   profile: { update: "profile.update" },
   ai: { getEffectiveRouting: "ai.routing.effective" },
@@ -980,6 +980,7 @@ async function queryBackend(endpoint: BackendEndpoint, args: Record<string, any>
     case api.catalog.get: return getCatalog(String(args.catalogId));
     case api.eventIntelligence.roadmap: return roadmap(args);
     case api.admin.overview: return adminOverview(args);
+    case api.admin.apiAccess: return invokeAppApi("admin.apiAccess", args);
     case api.ai.getEffectiveRouting: return invokeAppApi("ai.routing.effective", args);
     case api.dna.get: return invokeAppApi("dna.get", args);
     case api.workflows.overview: return invokeAppApi("workflows.overview", args);
@@ -1054,6 +1055,14 @@ async function mutateBackend(
       return invokeAppApi("events.research", args);
     case api.eventDigest.sendDigestNow:
       return invokeAppApi("events.digest", args);
+    case api.admin.createApiKey:
+      return invokeAppApi("admin.apiAccess.createKey", args);
+    case api.admin.revokeApiKey:
+      return invokeAppApi("admin.apiAccess.revokeKey", args);
+    case api.admin.createApiSession:
+      return invokeAppApi("admin.apiAccess.createSession", args);
+    case api.admin.revokeApiSession:
+      return invokeAppApi("admin.apiAccess.revokeSession", args);
     case api.admin.updateRolePermissions:
       return invokeAppApi("admin.updateRolePermissions", args);
     case api.admin.upsertTeam:

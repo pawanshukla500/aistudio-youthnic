@@ -1,118 +1,136 @@
 ---
-title: "API Endpoints Reference"
-description: "REST API reference for programmatically uploading garments, triggering 6-pose generations, and subscribing to completion webhooks."
+title: "Catalog API"
+description: "Read SKU generation images, shoot details, and QC reports with an API key from Administration."
 ---
 
-# API Endpoints Reference
+# Catalog API
 
-Enterprise customers can integrate Youthnic AI Studio directly into existing warehouse management, PIM (Product Information Management), or custom ERP systems via our REST API.
+The catalog API lets another system read finished Youthnic photoshoots. It returns the SKU, the shoot details, the pose images, and the QC report already stored for that shoot.
+
+Base URL: `https://aistudio-api.youthnic.shop`
+
+Interactive reference: [https://aistudio-api.youthnic.shop/docs](https://aistudio-api.youthnic.shop/docs)
+
+The first call after a quiet period can take a few seconds while the service wakes.
+
+This API does not start a photoshoot and it does not re-run image QA. Image generation and QC stay in the studio. The report here is the verdict the studio already recorded.
 
 ---
 
-## Authentication
+## Create a key and a session
 
-All API requests require an organization API key passed via the `Authorization` header:
+Open **Administration → API access**.
+
+1. Create an API key. Copy the `ysk_...` secret when it appears. It is not shown again.
+2. Create a session from that key if you want a token that expires (1–72 hours, default 12). Copy the `yss_...` token.
+
+Send either secret on every request:
 
 ```bash
-Authorization: Bearer yn_live_98a72b14c5d...
+Authorization: Bearer ysk_your_key
 ```
 
-Generate API keys in [Admin > Configuration](/admin/overview).
+`X-Api-Key: ysk_your_key` also works. A session token uses the same Bearer header and cannot create another session.
 
----
-
-## 1. Analyze Garment Reference Photos
-
-Submit raw garment image URLs to extract fashion taxonomy and color swatches.
-
-`POST /api/v1/studio/analyze`
+You can also exchange a key for a session from code:
 
 ```bash
-curl -X POST https://api.youthnic.com/v1/studio/analyze \
-  -H "Authorization: Bearer YOUR_API_KEY" \
+curl -X POST https://aistudio-api.youthnic.shop/v1/sessions \
+  -H "Authorization: Bearer ysk_your_key" \
   -H "Content-Type: application/json" \
-  -d '{
-    "sku": "YN-ANARKALI-204",
-    "images": [
-      {
-        "url": "https://storage.yourbrand.com/samples/yn-204-front.jpg",
-        "role": "front"
-      },
-      {
-        "url": "https://storage.yourbrand.com/samples/yn-204-back.jpg",
-        "role": "back"
-      }
-    ]
-  }'
+  -d '{"label":"erp-sync","ttl_hours":12}'
 ```
+
+The response includes `session_token` and `expires_at`. Store it as a secret. Revoke a key or a session from the same admin screen. Revoking a key revokes its sessions.
+
+Calls are limited to 120 per minute for each key or session.
 
 ---
 
-## 2. Launch Photoshoot Generation
+## List SKUs
 
-Dispatches a complete 6-pose photoshoot to the GPU worker cluster.
+`GET /v1/skus?q=YN-KURTI&limit=20&offset=0`
 
-`POST /api/v1/studio/generate`
+`q` matches a SKU code or a product title. The code is the SKU id stored on the shoot. A shoot with only a title is listed under that title.
 
 ```bash
-curl -X POST https://api.youthnic.com/v1/studio/generate \
-  -H "Authorization: Bearer YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "sku": "YN-ANARKALI-204-WNE",
-    "model_persona_id": "model_aanya_south_asian",
-    "backdrop_preset": "jaipur_sandstone_courtyard",
-    "lighting_preset": "soft_north_daylight",
-    "marketplace_preset": "myntra_standard_4_5",
-    "pose_plan": [1, 2, 3, 4, 5, 6],
-    "webhook_url": "https://yourbrand.com/api/webhooks/youthnic"
-  }'
+curl https://aistudio-api.youthnic.shop/v1/skus?q=YN-KURTI \
+  -H "Authorization: Bearer ysk_your_key"
 ```
-
-### Response (`202 Accepted`)
 
 ```json
 {
-  "job_id": "job_987410_yn",
-  "status": "queued",
-  "sku": "YN-ANARKALI-204-WNE",
-  "estimated_duration_seconds": 55,
-  "credits_allocated": 6
-}
-```
-
----
-
-## 3. Webhook Delivery Payload
-
-When rendering completes, Youthnic delivers an HTTP `POST` payload to your `webhook_url`:
-
-```json
-{
-  "event": "photoshoot.completed",
-  "job_id": "job_987410_yn",
-  "sku": "YN-ANARKALI-204-WNE",
-  "qa_score": 96.4,
-  "images": [
+  "skus": [
     {
-      "pose_index": 1,
-      "pose_type": "hero",
-      "url": "https://cdn.youthnic.com/exports/yn-204-01.webp",
-      "dimensions": "2048x2560"
-    },
-    {
-      "pose_index": 2,
-      "pose_type": "three_quarter",
-      "url": "https://cdn.youthnic.com/exports/yn-204-02.webp",
-      "dimensions": "2048x2560"
+      "sku": "YN-KURTI-1",
+      "job_count": 2,
+      "latest_status": "completed",
+      "latest_job_id": "job_0f0c0c3e-1c2a-4d3e-9a1b-0a1b2c3d4e5f",
+      "updated_at": "2026-12-17T08:10:00Z"
     }
-  ]
+  ],
+  "limit": 20,
+  "offset": 0
 }
 ```
 
 ---
 
-## Next Steps
+## SKU details, images, and QC
 
-- Inspect system configuration in [Environment Variables](/developer/environment-variables).
-- Learn about hosting in [Deployment Guide](/developer/deployment-guide).
+`GET /v1/skus/{sku}`
+
+URL-encode the SKU. The latest 20 generation runs are included. `images` and `qc` describe the latest run. Fetch an older run with `GET /v1/jobs/{job_id}`.
+
+```bash
+curl https://aistudio-api.youthnic.shop/v1/skus/YN-KURTI-1 \
+  -H "Authorization: Bearer ysk_your_key"
+```
+
+`details` carries the SKU code, product name, product details, category, garment family, and color. `job` carries status, model, quality, aspect ratio, pose counts, and timestamps.
+
+`images[]` has one row per pose: `pose_index`, `pose_type`, `title`, `qa_status`, and `image_url`. A Firebase file is returned as a signed URL that lasts one hour (`url_expires_in_seconds: 3600`). Download it before it expires.
+
+Just the images: `GET /v1/skus/{sku}/images`
+
+Just the QC report: `GET /v1/skus/{sku}/qc`
+
+---
+
+## QC report
+
+Each frame includes:
+
+| Field | Meaning |
+| --- | --- |
+| `qa_status` | `automatically_verified`, `requires_human_review`, `rejected_by_qa`, `human_approved`, `human_rejected`, `unverified`, or `failed` |
+| `dna.passed` and `dna.score` | Product DNA consistency (shape, color, material, logo, details) |
+| `dna.scores` | Those five scores when the studio recorded them |
+| `failed_checks` and `reason` | Why a frame did not pass |
+| `anatomical_defect` | The studio flagged an anatomy problem |
+| `approval_status` | Human approval on that pose |
+
+`catalog_reviews[]` is the catalog board QC status for the SKU (`qc_status`, workflow stage, listing status, final approval time).
+
+`passed_count`, `needs_review_count`, and `rejected_count` summarize the frames.
+
+---
+
+## One generation
+
+`GET /v1/jobs/{job_id}`
+
+`GET /v1/jobs/{job_id}/images` and `GET /v1/jobs/{job_id}/qc` return that run only. `job_id` comes from the SKU list or the SKU detail.
+
+---
+
+## Errors
+
+| Status | Meaning |
+| --- | --- |
+| 401 | Missing or unknown key or session |
+| 403 | The credential cannot read the catalog, or a session tried to create a session |
+| 404 | No generation for that SKU or job in your organization |
+| 429 | More than 120 calls in a minute |
+
+A key only sees its own organization's shoots.

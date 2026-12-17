@@ -117,6 +117,7 @@ Six-pose fashion catalog photoshoots generated from product references.
 | QA and the always-on DNA consistency check | `supabase/functions/app-api/lib/qa.ts` |
 | History data layer | `src/lib/backend.ts` |
 | LangGraph, FastAPI & Product DNA V2 extraction | `backend/main.py`, `backend/graph.py`, `backend/agents/`, `backend/services/` |
+| Public catalog API (`aistudio-api.youthnic.shop`) | `backend/public_api.py`, `backend/server.py`, `backend/catalog_access.py`, `backend/catalog_store.py` |
 | Approved Product DNA as a generation lock | `supabase/functions/app-api/lib/productDnaLock.ts` |
 | Pipeline, version history, LangGraph architecture | `docs/GENERATION_ORCHESTRATION.md` |
 | Repository Knowledge Graph (`/graphify`) | `graphify-out/graph.json`, `graphify-out/GRAPH_REPORT.md` |
