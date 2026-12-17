@@ -3445,17 +3445,17 @@ export type Database = {
         };
         Relationships: [
           {
-            foreignKeyName: "organization_api_keys_organization_id_fkey";
-            columns: ["organization_id"];
-            isOneToOne: false;
-            referencedRelation: "organizations";
-            referencedColumns: ["id"];
-          },
-          {
             foreignKeyName: "organization_api_keys_created_by_member_id_fkey";
             columns: ["created_by_member_id"];
             isOneToOne: false;
             referencedRelation: "organization_members";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "organization_api_keys_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
         ];
@@ -3503,13 +3503,6 @@ export type Database = {
         };
         Relationships: [
           {
-            foreignKeyName: "organization_api_sessions_organization_id_fkey";
-            columns: ["organization_id"];
-            isOneToOne: false;
-            referencedRelation: "organizations";
-            referencedColumns: ["id"];
-          },
-          {
             foreignKeyName: "organization_api_sessions_api_key_id_fkey";
             columns: ["api_key_id"];
             isOneToOne: false;
@@ -3521,6 +3514,13 @@ export type Database = {
             columns: ["created_by_member_id"];
             isOneToOne: false;
             referencedRelation: "organization_members";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "organization_api_sessions_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
         ];
