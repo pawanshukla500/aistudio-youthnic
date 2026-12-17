@@ -8,6 +8,7 @@ type ApiKey = {
   name: string;
   key_prefix: string;
   created_at: string;
+  expires_at: string | null;
   revoked_at: string | null;
   last_used_at: string | null;
 };
@@ -17,7 +18,7 @@ type ApiSession = {
   api_key_id: string;
   token_prefix: string;
   label: string;
-  expires_at: string;
+  expires_at: string | null;
   created_at: string;
   revoked_at: string | null;
   last_used_at: string | null;
@@ -84,7 +85,8 @@ export function ApiAccessPanel() {
   const revokeSession = useMutation(api.admin.revokeApiSession);
   const [name, setName] = useState("");
   const [label, setLabel] = useState("");
-  const [ttlHours, setTtlHours] = useState(12);
+  const [keyExpiry, setKeyExpiry] = useState("never");
+  const [sessionExpiry, setSessionExpiry] = useState("12");
   const [keyId, setKeyId] = useState("");
   const [busy, setBusy] = useState("");
   const [formError, setFormError] = useState("");
@@ -118,7 +120,7 @@ export function ApiAccessPanel() {
     );
   }
 
-  const activeKeys = data.keys.filter((key) => !key.revoked_at);
+  const activeKeys = data.keys.filter((key) => !key.revoked_at && (!key.expires_at || new Date(key.expires_at).getTime() > Date.now()));
   const selectedKey = keyId || activeKeys[0]?.id || "";
 
   return (
@@ -160,7 +162,7 @@ export function ApiAccessPanel() {
           onSubmit={(event) => {
             event.preventDefault();
             void run("key", async () => {
-              const created = await createKey({ name });
+              const created = await createKey({ name, expiresInDays: keyExpiry });
               setIssuedKey(created.secret);
               setName("");
             });
@@ -176,6 +178,18 @@ export function ApiAccessPanel() {
             maxLength={80}
             className="mt-1 h-10 w-full rounded-xl border border-outline-variant px-3 text-sm outline-none focus:border-primary"
           />
+          <label className="mt-3 block text-xs font-bold text-secondary" htmlFor="api-key-expiry">Expires</label>
+          <select
+            id="api-key-expiry"
+            value={keyExpiry}
+            onChange={(event) => setKeyExpiry(event.target.value)}
+            className="mt-1 h-10 w-full rounded-xl border border-outline-variant bg-white px-3 text-sm outline-none focus:border-primary"
+          >
+            <option value="never">Never</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+            <option value="365">1 year</option>
+          </select>
           <button disabled={busy === "key"} className="mt-3 inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
             {busy === "key" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
             Create API key
@@ -187,7 +201,7 @@ export function ApiAccessPanel() {
           onSubmit={(event) => {
             event.preventDefault();
             void run("session", async () => {
-              const created = await createSession({ keyId: selectedKey, label, ttlHours });
+              const created = await createSession({ keyId: selectedKey, label, ttlHours: sessionExpiry === "never" ? null : Number(sessionExpiry) });
               setIssuedSession(created.secret);
               setLabel("");
             });
@@ -219,16 +233,18 @@ export function ApiAccessPanel() {
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-secondary" htmlFor="api-session-ttl">Hours</label>
-              <input
+              <label className="block text-xs font-bold text-secondary" htmlFor="api-session-ttl">Expires</label>
+              <select
                 id="api-session-ttl"
-                type="number"
-                min={1}
-                max={72}
-                value={ttlHours}
-                onChange={(event) => setTtlHours(Number(event.target.value))}
-                className="mt-1 h-10 w-full rounded-xl border border-outline-variant px-3 text-sm outline-none focus:border-primary"
-              />
+                value={sessionExpiry}
+                onChange={(event) => setSessionExpiry(event.target.value)}
+                className="mt-1 h-10 w-full rounded-xl border border-outline-variant bg-white px-3 text-sm outline-none focus:border-primary"
+              >
+                <option value="never">Never</option>
+                <option value="12">12 hours</option>
+                <option value="24">24 hours</option>
+                <option value="72">72 hours</option>
+              </select>
             </div>
           </div>
           <button disabled={busy === "session" || !selectedKey} className="mt-3 inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
@@ -241,15 +257,18 @@ export function ApiAccessPanel() {
       <div className="overflow-hidden rounded-2xl border border-outline-variant/40 bg-white shadow-sm">
         <div className="border-b border-outline-variant/30 px-5 py-3 text-[10px] font-bold uppercase tracking-widest text-secondary">API keys</div>
         {data.keys.length === 0 && <p className="px-5 py-6 text-sm text-secondary">No API keys yet.</p>}
-        {data.keys.map((key) => (
+        {data.keys.map((key) => {
+          const expired = !key.revoked_at && Boolean(key.expires_at) && new Date(key.expires_at || 0).getTime() <= Date.now();
+          const status = key.revoked_at ? "Revoked" : expired ? "Expired" : "Active";
+          return (
           <div key={key.id} className="grid items-center gap-3 border-b border-outline-variant/20 px-5 py-3 last:border-b-0 sm:grid-cols-[1.2fr_0.8fr_0.8fr_auto]">
             <div>
               <p className="text-sm font-bold text-on-surface">{key.name}</p>
               <p className="font-mono text-xs text-secondary">{key.key_prefix}…</p>
             </div>
-            <p className="text-xs text-secondary">Last used {when(key.last_used_at)}</p>
-            <p className={`text-xs font-bold ${key.revoked_at ? "text-secondary" : "text-success"}`}>{key.revoked_at ? "Revoked" : "Active"}</p>
-            {!key.revoked_at && (
+            <p className="text-xs text-secondary">Expires {when(key.expires_at)} · last used {when(key.last_used_at)}</p>
+            <p className={`text-xs font-bold ${status === "Active" ? "text-success" : "text-secondary"}`}>{status}</p>
+            {status === "Active" && (
               <button
                 type="button"
                 disabled={busy === key.id}
@@ -266,14 +285,15 @@ export function ApiAccessPanel() {
               </button>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-outline-variant/40 bg-white shadow-sm">
         <div className="border-b border-outline-variant/30 px-5 py-3 text-[10px] font-bold uppercase tracking-widest text-secondary">Sessions</div>
         {data.sessions.length === 0 && <p className="px-5 py-6 text-sm text-secondary">No sessions yet. A session lasts up to 72 hours.</p>}
         {data.sessions.map((session) => {
-          const expired = !session.revoked_at && new Date(session.expires_at).getTime() <= Date.now();
+          const expired = !session.revoked_at && session.expires_at !== null && new Date(session.expires_at).getTime() <= Date.now();
           const status = session.revoked_at ? "Revoked" : expired ? "Expired" : "Live";
           return (
             <div key={session.id} className="grid items-center gap-3 border-b border-outline-variant/20 px-5 py-3 last:border-b-0 sm:grid-cols-[1.2fr_0.8fr_0.6fr_auto]">

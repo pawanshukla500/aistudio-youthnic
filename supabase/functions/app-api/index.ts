@@ -59,6 +59,7 @@ import {
   assertCapacity,
   clampTtlHours,
   cleanKeyName,
+  keyExpiresAt,
   cleanSessionLabel,
   mintToken,
   sha256Hex,
@@ -6118,7 +6119,7 @@ async function adminApiAccessList(request: Request) {
   const workspace = await requireApiAccess(request);
   const orgId = workspace.organization.id;
   const [keysResult, sessionsResult] = await Promise.all([
-    service.from("organization_api_keys").select("id,name,key_prefix,scopes,created_at,revoked_at,last_used_at").eq("organization_id", orgId).order("created_at", { ascending: false }),
+    service.from("organization_api_keys").select("id,name,key_prefix,scopes,created_at,expires_at,revoked_at,last_used_at").eq("organization_id", orgId).order("created_at", { ascending: false }),
     service.from("organization_api_sessions").select("id,api_key_id,token_prefix,label,expires_at,created_at,revoked_at,last_used_at").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(50),
   ]);
   if (keysResult.error) throw new Error(keysResult.error.message);
@@ -6134,7 +6135,9 @@ async function adminApiAccessList(request: Request) {
 async function adminApiAccessCreateKey(request: Request, args: JsonRecord) {
   const workspace = await requireApiAccess(request);
   const name = cleanKeyName(args.name);
-  const { count, error: countError } = await service.from("organization_api_keys").select("id", { count: "exact", head: true }).eq("organization_id", workspace.organization.id).is("revoked_at", null);
+  const expiresAt = keyExpiresAt(args.expiresInDays ?? args.expires_in_days);
+  const nowIso = new Date().toISOString();
+  const { count, error: countError } = await service.from("organization_api_keys").select("id", { count: "exact", head: true }).eq("organization_id", workspace.organization.id).is("revoked_at", null).or(`expires_at.is.null,expires_at.gt.${nowIso}`);
   if (countError) throw new Error(countError.message);
   assertCapacity(count || 0, MAX_ACTIVE_API_KEYS, "This organization already has 20 active API keys. Revoke one first.");
   const secret = mintToken(API_KEY_PREFIX);
@@ -6144,13 +6147,14 @@ async function adminApiAccessCreateKey(request: Request, args: JsonRecord) {
     key_prefix: tokenPrefix(secret),
     key_hash: await sha256Hex(secret),
     scopes: ["catalog.read"],
+    expires_at: expiresAt,
     created_by_member_id: workspace.member.id,
-  }).select("id,name,key_prefix,scopes,created_at").single();
+  }).select("id,name,key_prefix,scopes,expires_at,created_at").single();
   if (error || !data) throw new Error(error?.message || "Could not create the API key.");
   await service.from("audit_logs").insert({
     organization_id: workspace.organization.id, actor_member_id: workspace.member.id, actor_email: workspace.user.email,
     action: "admin.api_key.created", resource_type: "organization_api_key", resource_id: data.id,
-    metadata: { name, keyPrefix: data.key_prefix },
+    metadata: { name, keyPrefix: data.key_prefix, expiresAt },
   });
   return { ...data, secret };
 }
@@ -6184,14 +6188,14 @@ async function adminApiAccessCreateSession(request: Request, args: JsonRecord) {
   const keyId = String(args.keyId || args.key_id || "");
   const label = cleanSessionLabel(args.label);
   const ttlHours = clampTtlHours(args.ttlHours ?? args.ttl_hours);
+  const expiresAt = ttlHours === null ? null : new Date(Date.now() + ttlHours * 3_600_000).toISOString();
   const { data: key, error } = await service.from("organization_api_keys").select("id,revoked_at").eq("id", keyId).eq("organization_id", workspace.organization.id).maybeSingle();
   if (error) throw new Error(error.message);
   if (!key || key.revoked_at) throw new Error("Choose an active API key.");
-  const { count, error: countError } = await service.from("organization_api_sessions").select("id", { count: "exact", head: true }).eq("organization_id", workspace.organization.id).is("revoked_at", null).gt("expires_at", new Date().toISOString());
+  const { count, error: countError } = await service.from("organization_api_sessions").select("id", { count: "exact", head: true }).eq("organization_id", workspace.organization.id).is("revoked_at", null).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`);
   if (countError) throw new Error(countError.message);
   assertCapacity(count || 0, MAX_LIVE_SESSIONS, "This organization already has 50 live sessions. Revoke one first.");
   const secret = mintToken(API_SESSION_PREFIX);
-  const expiresAt = new Date(Date.now() + ttlHours * 3_600_000).toISOString();
   const { data, error: insertError } = await service.from("organization_api_sessions").insert({
     organization_id: workspace.organization.id,
     api_key_id: keyId,

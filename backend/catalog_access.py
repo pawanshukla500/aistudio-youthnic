@@ -48,9 +48,11 @@ def token_kind(token: str) -> str | None:
     return None
 
 
-def clamp_ttl_hours(value: int) -> int:
+def clamp_ttl_hours(value: int | None) -> int | None:
+    if value is None:
+        return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 72:
-        raise ValueError("Session lifetime must be between 1 and 72 hours.")
+        raise ValueError("Session lifetime must be between 1 and 72 hours, or never.")
     return value
 
 
