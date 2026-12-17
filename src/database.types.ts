@@ -3405,6 +3405,126 @@ export type Database = {
           },
         ];
       };
+      organization_api_keys: {
+        Row: {
+          created_at: string;
+          created_by_member_id: string | null;
+          id: string;
+          key_hash: string;
+          key_prefix: string;
+          last_used_at: string | null;
+          name: string;
+          organization_id: string;
+          revoked_at: string | null;
+          scopes: string[];
+        };
+        ComputedFields: never;
+        Insert: {
+          created_at?: string;
+          created_by_member_id?: string | null;
+          id?: string;
+          key_hash: string;
+          key_prefix: string;
+          last_used_at?: string | null;
+          name: string;
+          organization_id: string;
+          revoked_at?: string | null;
+          scopes?: string[];
+        };
+        Update: {
+          created_at?: string;
+          created_by_member_id?: string | null;
+          id?: string;
+          key_hash?: string;
+          key_prefix?: string;
+          last_used_at?: string | null;
+          name?: string;
+          organization_id?: string;
+          revoked_at?: string | null;
+          scopes?: string[];
+        };
+        Relationships: [
+          {
+            foreignKeyName: "organization_api_keys_created_by_member_id_fkey";
+            columns: ["created_by_member_id"];
+            isOneToOne: false;
+            referencedRelation: "organization_members";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "organization_api_keys_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      organization_api_sessions: {
+        Row: {
+          api_key_id: string;
+          created_at: string;
+          created_by_member_id: string | null;
+          expires_at: string;
+          id: string;
+          label: string;
+          last_used_at: string | null;
+          organization_id: string;
+          revoked_at: string | null;
+          token_hash: string;
+          token_prefix: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          api_key_id: string;
+          created_at?: string;
+          created_by_member_id?: string | null;
+          expires_at: string;
+          id?: string;
+          label?: string;
+          last_used_at?: string | null;
+          organization_id: string;
+          revoked_at?: string | null;
+          token_hash: string;
+          token_prefix: string;
+        };
+        Update: {
+          api_key_id?: string;
+          created_at?: string;
+          created_by_member_id?: string | null;
+          expires_at?: string;
+          id?: string;
+          label?: string;
+          last_used_at?: string | null;
+          organization_id?: string;
+          revoked_at?: string | null;
+          token_hash?: string;
+          token_prefix?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "organization_api_sessions_api_key_id_fkey";
+            columns: ["api_key_id"];
+            isOneToOne: false;
+            referencedRelation: "organization_api_keys";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "organization_api_sessions_created_by_member_id_fkey";
+            columns: ["created_by_member_id"];
+            isOneToOne: false;
+            referencedRelation: "organization_members";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "organization_api_sessions_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       organization_budgets: {
         Row: {
           created_at: string;
