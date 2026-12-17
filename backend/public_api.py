@@ -32,7 +32,7 @@ or
 
 `X-Api-Key: ysk_...`
 
-Exchange that key for a short-lived session (`POST /v1/sessions`, 1–72 hours, default 12).
+A key lasts until the expiry chosen in Administration. **Never** means it lasts until you revoke it. Exchange a key for a session (`POST /v1/sessions`, 1–72 hours, default 12, or `ttl_hours: null` for never).
 Later calls can use `Authorization: Bearer yss_...`. A session cannot mint another session.
 The key and the session token are shown once, at creation.
 
@@ -185,7 +185,11 @@ class QcOut(BaseModel):
 
 class SessionIn(BaseModel):
     label: str = Field(default="", max_length=80)
-    ttl_hours: int = Field(default=12, ge=1, le=72)
+    ttl_hours: int | None = 12
+
+    def model_post_init(self, _context: object) -> None:
+        if self.ttl_hours is not None and not 1 <= self.ttl_hours <= 72:
+            raise ValueError("Session lifetime must be between 1 and 72 hours, or never.")
 
 
 class SessionOut(BaseModel):
@@ -193,7 +197,7 @@ class SessionOut(BaseModel):
     token_type: str
     session_id: str
     token_prefix: str
-    expires_at: str
+    expires_at: str | None = None
     label: str
 
 

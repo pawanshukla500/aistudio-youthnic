@@ -76,6 +76,7 @@ class PostgresCatalogStore:
                         SELECT id, organization_id, name, scopes
                         FROM public.organization_api_keys
                         WHERE key_hash = %s AND revoked_at IS NULL
+                          AND (expires_at IS NULL OR expires_at > now())
                         """,
                         (digest,),
                     )
@@ -97,8 +98,9 @@ class PostgresCatalogStore:
                     JOIN public.organization_api_keys k ON k.id = s.api_key_id
                     WHERE s.token_hash = %s
                       AND s.revoked_at IS NULL
-                      AND s.expires_at > now()
+                      AND (s.expires_at IS NULL OR s.expires_at > now())
                       AND k.revoked_at IS NULL
+                      AND (k.expires_at IS NULL OR k.expires_at > now())
                     """,
                     (digest,),
                 )
@@ -126,7 +128,7 @@ class PostgresCatalogStore:
         except Exception:
             logger.warning("Could not record catalog API use for %s", auth.credential_id, exc_info=True)
 
-    def create_session(self, auth: AuthContext, label: str, ttl_hours: int) -> dict:
+    def create_session(self, auth: AuthContext, label: str, ttl_hours: int | None) -> dict:
         if auth.kind != "api_key":
             raise PermissionError("Create a session with the API key, not with another session.")
         hours = clamp_ttl_hours(ttl_hours)
@@ -138,21 +140,33 @@ class PostgresCatalogStore:
                     """
                     SELECT COUNT(*) AS n
                     FROM public.organization_api_sessions
-                    WHERE organization_id = %s AND revoked_at IS NULL AND expires_at > now()
+                    WHERE organization_id = %s AND revoked_at IS NULL
+                      AND (expires_at IS NULL OR expires_at > now())
                     """,
                     (auth.organization_id,),
                 )
                 if int(cur.fetchone()["n"]) >= 50:
                     raise ValueError("This organization already has 50 live sessions. Revoke one in Administration.")
-                cur.execute(
-                    """
-                    INSERT INTO public.organization_api_sessions
-                      (organization_id, api_key_id, token_hash, token_prefix, label, expires_at)
-                    VALUES (%s, %s, %s, %s, %s, now() + make_interval(hours => %s))
-                    RETURNING id, expires_at, token_prefix
-                    """,
-                    (auth.organization_id, auth.api_key_id, token_digest(token), token[:12], label, hours),
-                )
+                if hours is None:
+                    cur.execute(
+                        """
+                        INSERT INTO public.organization_api_sessions
+                          (organization_id, api_key_id, token_hash, token_prefix, label, expires_at)
+                        VALUES (%s, %s, %s, %s, %s, NULL)
+                        RETURNING id, expires_at, token_prefix
+                        """,
+                        (auth.organization_id, auth.api_key_id, token_digest(token), token[:12], label),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO public.organization_api_sessions
+                          (organization_id, api_key_id, token_hash, token_prefix, label, expires_at)
+                        VALUES (%s, %s, %s, %s, %s, now() + make_interval(hours => %s))
+                        RETURNING id, expires_at, token_prefix
+                        """,
+                        (auth.organization_id, auth.api_key_id, token_digest(token), token[:12], label, hours),
+                    )
                 row = cur.fetchone()
         expires = row["expires_at"]
         return {
@@ -160,7 +174,7 @@ class PostgresCatalogStore:
             "token_type": "bearer",
             "session_id": str(row["id"]),
             "token_prefix": str(row["token_prefix"]),
-            "expires_at": expires.isoformat().replace("+00:00", "Z") if hasattr(expires, "isoformat") else str(expires),
+            "expires_at": None if expires is None else expires.isoformat().replace("+00:00", "Z") if hasattr(expires, "isoformat") else str(expires),
             "label": label,
         }
 

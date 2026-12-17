@@ -32,10 +32,21 @@ export function cleanSessionLabel(value: unknown): string {
   return String(value ?? "").trim().slice(0, 80);
 }
 
-export function clampTtlHours(value: unknown): number {
-  const hours = value === undefined || value === null || value === "" ? 12 : Number(value);
+const KEY_EXPIRY_DAYS = new Set([30, 90, 365]);
+
+/** Null means the credential does not expire. */
+export function keyExpiresAt(value: unknown): string | null {
+  if (value === undefined || value === null || value === "" || value === "never") return null;
+  const days = Number(value);
+  if (!KEY_EXPIRY_DAYS.has(days)) throw new Error("Choose never, 30 days, 90 days, or 1 year.");
+  return new Date(Date.now() + days * 86_400_000).toISOString();
+}
+
+export function clampTtlHours(value: unknown): number | null {
+  if (value === "never" || value === null) return null;
+  const hours = value === undefined || value === "" ? 12 : Number(value);
   if (!Number.isInteger(hours) || hours < 1 || hours > 72) {
-    throw new Error("Session lifetime must be between 1 and 72 hours.");
+    throw new Error("Session lifetime must be between 1 and 72 hours, or never.");
   }
   return hours;
 }
